@@ -12,6 +12,15 @@ enum Modifier: CaseIterable, Sendable {
         }
     }
 
+    var name: String {
+        switch self {
+        case .control: "Control"
+        case .option: "Option"
+        case .command: "Command"
+        case .shift: "Shift"
+        }
+    }
+
     var symbol: String {
         switch self {
         case .control: "⌃"

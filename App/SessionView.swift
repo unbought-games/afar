@@ -31,6 +31,8 @@ private struct KeyBar: View {
     ]
 
     var body: some View {
+        let heldModifiers = session.heldModifiers
+
         HStack(spacing: 8) {
             Button {
                 showsKeyboard.toggle()
@@ -42,11 +44,9 @@ private struct KeyBar: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 8) {
                     ForEach(Modifier.allCases, id: \.self) { modifier in
-                        Toggle(modifier.symbol, isOn: Binding(
-                            get: { session.heldModifiers.contains(modifier) },
-                            set: { _ in session.toggle(modifier) }
-                        ))
-                        .toggleStyle(.button)
+                        ModifierKey(modifier: modifier, isHeld: heldModifiers.contains(modifier)) {
+                            session.toggle(modifier)
+                        }
                     }
                     ForEach(Self.keys, id: \.name) { item in
                         Button(item.label) { session.press(item.key) }
@@ -58,11 +58,8 @@ private struct KeyBar: View {
 
             Menu {
                 ForEach(Hotkey.common) { hotkey in
-                    Button {
+                    Button("\(hotkey.name)  \(hotkey.label)") {
                         session.press(hotkey.key, modifiers: hotkey.modifiers)
-                    } label: {
-                        Text(hotkey.name)
-                        Text(hotkey.label)
                     }
                 }
                 Divider()
@@ -72,6 +69,7 @@ private struct KeyBar: View {
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
+            .menuOrder(.fixed)
             .accessibilityLabel("Hotkeys")
         }
         .buttonStyle(.bordered)
@@ -79,5 +77,25 @@ private struct KeyBar: View {
         .padding(.horizontal)
         .padding(.vertical, 6)
         .background(.bar)
+    }
+}
+
+private struct ModifierKey: View {
+    let modifier: Modifier
+    let isHeld: Bool
+    let action: () -> Void
+
+    var body: some View {
+        if isHeld {
+            button.buttonStyle(.borderedProminent)
+        } else {
+            button
+        }
+    }
+
+    private var button: some View {
+        Button(modifier.symbol, action: action)
+            .accessibilityLabel(modifier.name)
+            .accessibilityAddTraits(isHeld ? .isSelected : [])
     }
 }

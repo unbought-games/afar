@@ -91,7 +91,11 @@ final class VNCSession {
     }
 
     func scroll(_ wheel: VNCMouseWheel, steps: Int) {
-        connection.mouseWheel(wheel, x: pointerX, y: pointerY, steps: UInt32(steps))
+        for _ in 0..<steps {
+            connection.mouseWheel(wheel, x: pointerX, y: pointerY, steps: 1)
+            // RoyalVNCKit sends only the wheel press; a move carries the release.
+            connection.mouseMove(x: pointerX, y: pointerY)
+        }
     }
 
     private var pointerX: UInt16 { UInt16(clamping: Int(pointer.x.rounded())) }

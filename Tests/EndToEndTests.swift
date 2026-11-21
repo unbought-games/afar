@@ -54,6 +54,7 @@ struct EndToEndTests {
         try await wait { session.takeFrame() != nil }
 
         session.press(.delete)
+        try await wait { session.takeFrame() != nil }
         session.disconnect()
     }
 
