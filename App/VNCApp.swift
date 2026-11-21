@@ -13,6 +13,13 @@ private struct RootView: View {
     @State private var session: VNCSession?
 
     var body: some View {
+        content.onChange(of: session?.status) {
+            guard let session, session.status == .connected else { return }
+            SavedPassword.save(session.credentials.password, for: session.endpoint, username: session.credentials.username)
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         switch session?.status {
         case .connected:
             if let session {

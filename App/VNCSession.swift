@@ -24,6 +24,7 @@ final class VNCSession {
     }
 
     let endpoint: Endpoint
+    nonisolated let credentials: Credentials
     private(set) var status: Status = .connecting
     private(set) var cursor: RemoteCursor?
     /// Remote pointer position, in framebuffer pixels.
@@ -33,7 +34,6 @@ final class VNCSession {
 
     private var framebuffer: VNCFramebuffer?
     @ObservationIgnored private let connection: VNCConnection
-    @ObservationIgnored private nonisolated let credentials: Credentials
     @ObservationIgnored private nonisolated let hasNewFrame = OSAllocatedUnfairLock(initialState: false)
 
     var framebufferSize: CGSize { framebuffer?.cgSize ?? .zero }

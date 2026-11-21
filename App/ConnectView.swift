@@ -9,6 +9,7 @@ struct ConnectView: View {
     @State private var password = ""
 
     private var endpoint: Endpoint? { Endpoint(host) }
+    private var account: String { username.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack {
@@ -40,14 +41,14 @@ struct ConnectView: View {
         }
     }
 
+    /// Only fills an empty field, so it never replaces what was typed.
     private func loadSavedPassword() {
-        guard let endpoint, let saved = SavedPassword.load(for: endpoint, username: username) else { return }
+        guard password.isEmpty, let endpoint, let saved = SavedPassword.load(for: endpoint, username: account) else { return }
         password = saved
     }
 
     private func connect() {
         guard let endpoint else { return }
-        SavedPassword.save(password, for: endpoint, username: username)
-        onConnect(endpoint, Credentials(username: username, password: password))
+        onConnect(endpoint, Credentials(username: account, password: password))
     }
 }

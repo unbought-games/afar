@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Stand-in for macOS Screen Sharing login: Apple Remote Desktop auth (RFB security type 30).
+
+Accepts one username and password, then serves an empty 64x64 desktop.
+Usage: ard_server.py PORT USERNAME PASSWORD
+"""
+import hashlib
+import os
+import socket
+import struct
+import subprocess
+import sys
+import threading
+
+# The 1024-bit group and generator a Mac sends.
+PRIME = int(
+    "ffffffffffffffffc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74"
+    "020bbea63b139b22514a08798e3404ddef9519b3cd3a431b302b0a6df25f1437"
+    "4fe1356d6d51c245e485b576625e7ec6f44c42e9a637ed6b0bff5cb6f406b7ed"
+    "ee386bfb5a899fa5ae9f24117c4b1fe649286651ece65381ffffffffffffffff",
+    16,
+)
+GENERATOR = 2
+KEY_LENGTH = 128
+
+
+def read(connection, count):
+    data = b""
+    while len(data) < count:
+        chunk = connection.recv(count - len(data))
+        if not chunk:
+            raise EOFError
+        data += chunk
+    return data
+
+
+def decrypt(ciphertext, key):
+    command = ["openssl", "enc", "-d", "-aes-128-ecb", "-nopad", "-K", key.hex()]
+    return subprocess.run(command, input=ciphertext, capture_output=True, check=True).stdout
+
+
+def c_string(data):
+    return data.split(b"\0", 1)[0].decode()
+
+
+def serve(connection, username, password):
+    with connection:
+        connection.sendall(b"RFB 003.889\n")
+        read(connection, 12)
+        connection.sendall(bytes([1, 30]))
+        if read(connection, 1) != bytes([30]):
+            return
+
+        private_key = int.from_bytes(os.urandom(KEY_LENGTH), "big") % PRIME
+        public_key = pow(GENERATOR, private_key, PRIME)
+        connection.sendall(
+            struct.pack(">HH", GENERATOR, KEY_LENGTH)
+            + PRIME.to_bytes(KEY_LENGTH, "big")
+            + public_key.to_bytes(KEY_LENGTH, "big")
+        )
+
+        ciphertext = read(connection, 128)
+        client_key = int.from_bytes(read(connection, KEY_LENGTH), "big")
+        secret = pow(client_key, private_key, PRIME).to_bytes(KEY_LENGTH, "big")
+        credentials = decrypt(ciphertext, hashlib.md5(secret).digest())
+
+        if (c_string(credentials[:64]), c_string(credentials[64:])) != (username, password):
+            reason = b"Authentication or authorization failure"
+            connection.sendall(struct.pack(">II", 1, len(reason)) + reason)
+            return
+
+        connection.sendall(struct.pack(">I", 0))
+        read(connection, 1)
+        name = b"ard-server"
+        pixel_format = struct.pack(">BBBBHHHBBB3x", 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
+        connection.sendall(struct.pack(">HH", 64, 64) + pixel_format + struct.pack(">I", len(name)) + name)
+        while connection.recv(4096):
+            pass
+
+
+def handle(connection, username, password):
+    try:
+        serve(connection, username, password)
+    except (EOFError, OSError):
+        pass
+
+
+def main():
+    port, username, password = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", port))
+    listener.listen()
+    while True:
+        connection, _ = listener.accept()
+        threading.Thread(target=handle, args=(connection, username, password), daemon=True).start()
+
+
+if __name__ == "__main__":
+    main()

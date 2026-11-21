@@ -58,6 +58,30 @@ struct EndToEndTests {
         session.disconnect()
     }
 
+    private func appleSession(password: String) throws -> VNCSession {
+        let endpoint = try #require(Endpoint("localhost:\(environment["VNC_E2E_ARD_PORT"] ?? "")"))
+        let username = environment["VNC_E2E_ARD_USERNAME"] ?? ""
+        return VNCSession(endpoint: endpoint, credentials: Credentials(username: username, password: password))
+    }
+
+    @Test(arguments: 0..<5)
+    func appleRemoteDesktopLoginSucceeds(attempt: Int) async throws {
+        let session = try appleSession(password: environment["VNC_E2E_ARD_PASSWORD"] ?? "")
+        try await wait { session.status != .connecting }
+
+        #expect(session.status == .connected)
+        session.disconnect()
+    }
+
+    @Test func appleRemoteDesktopRejectsAWrongPassword() async throws {
+        let session = try appleSession(password: "wrong")
+        try await wait { session.status != .connecting }
+
+        #expect(session.status == .disconnected(
+            reason: "Authentication failed. Security handshaking failed. Reason provided by the Server: Authentication or authorization failure"
+        ))
+    }
+
     @Test func wrongPasswordFailsWithAReason() async throws {
         let session = try session(password: "wrong")
         try await wait { session.status != .connecting }
