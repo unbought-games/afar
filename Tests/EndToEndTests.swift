@@ -40,6 +40,23 @@ struct EndToEndTests {
         try await wait { session.status == .disconnected(reason: nil) }
     }
 
+    @Test func typingChangesTheRemoteScreen() async throws {
+        let session = try session(password: environment["VNC_E2E_PASSWORD"] ?? "")
+        try await wait { session.status == .connected && session.takeFrame() != nil }
+
+        // The terminal is static once drawn, so let pending updates drain first.
+        try await Task.sleep(for: .seconds(1))
+        _ = session.takeFrame()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(session.takeFrame() == nil)
+
+        session.type("x")
+        try await wait { session.takeFrame() != nil }
+
+        session.press(.delete)
+        session.disconnect()
+    }
+
     @Test func wrongPasswordFailsWithAReason() async throws {
         let session = try session(password: "wrong")
         try await wait { session.status != .connecting }

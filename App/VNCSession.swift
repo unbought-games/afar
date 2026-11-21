@@ -48,7 +48,7 @@ final class VNCSession {
             isShared: true,
             isScalingEnabled: false,
             useDisplayLink: false,
-            inputMode: .none,
+            inputMode: .forwardKeyboardShortcutsEvenIfInUseLocally,
             isClipboardRedirectionEnabled: false,
             colorDepth: .depth24Bit,
             frameEncodings: .default

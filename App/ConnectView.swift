@@ -35,12 +35,19 @@ struct ConnectView: View {
                 }
             }
             .onSubmit(connect)
+            .onChange(of: [host, username], initial: true, loadSavedPassword)
             .navigationTitle("VNC")
         }
     }
 
+    private func loadSavedPassword() {
+        guard let endpoint, let saved = SavedPassword.load(for: endpoint, username: username) else { return }
+        password = saved
+    }
+
     private func connect() {
         guard let endpoint else { return }
+        SavedPassword.save(password, for: endpoint, username: username)
         onConnect(endpoint, Credentials(username: username, password: password))
     }
 }
