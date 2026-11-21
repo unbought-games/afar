@@ -20,7 +20,9 @@ targets:
     platform: iOS
     sources: [App]
     dependencies:
+      # A dynamic library product: it must be copied into the app or it only loads in the simulator.
       - package: RoyalVNCKit
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ethanmick.vnc
@@ -37,6 +39,7 @@ targets:
     dependencies:
       - target: VNC
       - package: RoyalVNCKit
+        embed: false
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
