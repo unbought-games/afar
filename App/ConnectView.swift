@@ -37,7 +37,16 @@ struct ConnectView: View {
             }
             .onSubmit(connect)
             .onChange(of: [host, username], initial: true, loadSavedPassword)
-            .navigationTitle("VNC")
+            .navigationTitle("Afar")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        SettingsView()
+                    } label: {
+                        Label("Settings", systemImage: "gearshape")
+                    }
+                }
+            }
         }
     }
 

@@ -1,0 +1,89 @@
+import SwiftUI
+import UIKit
+
+private enum AppIcon: String, CaseIterable {
+    case firstLight = "FirstLight"
+    case seaGlass = "SeaGlass"
+    case afterglow = "Afterglow"
+    case violetHour = "VioletHour"
+    case blueHour = "BlueHour"
+
+    var title: String {
+        switch self {
+        case .firstLight: "First Light"
+        case .seaGlass: "Sea Glass"
+        case .afterglow: "Afterglow"
+        case .violetHour: "Violet Hour"
+        case .blueHour: "Blue Hour"
+        }
+    }
+
+    var alternateName: String? { self == .firstLight ? nil : rawValue }
+}
+
+struct SettingsView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var selectedName = UIApplication.shared.alternateIconName
+    @State private var changingIcon = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        Form {
+            Section("App Icon") {
+                ForEach(AppIcon.allCases, id: \.self) { icon in
+                    let selected = selectedName == icon.alternateName
+                    Button {
+                        choose(icon)
+                    } label: {
+                        HStack(spacing: 14) {
+                            Image("\(icon.rawValue)Preview")
+                                .resizable()
+                                .frame(width: 48, height: 48)
+                                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                .accessibilityHidden(true)
+                            Text(icon.title)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if selected {
+                                Image(systemName: "checkmark")
+                                    .fontWeight(.semibold)
+                                    .foregroundStyle(Color.accentColor)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .disabled(changingIcon || !UIApplication.shared.supportsAlternateIcons)
+                }
+            }
+        }
+        .navigationTitle("Settings")
+        .onChange(of: scenePhase, initial: true) {
+            if scenePhase == .active { selectedName = UIApplication.shared.alternateIconName }
+        }
+        .alert("Couldn’t Change App Icon", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    private func choose(_ icon: AppIcon) {
+        guard !changingIcon, selectedName != icon.alternateName else { return }
+        changingIcon = true
+        Task {
+            defer { changingIcon = false }
+            do {
+                try await UIApplication.shared.setAlternateIconName(icon.alternateName)
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            selectedName = UIApplication.shared.alternateIconName
+        }
+    }
+}

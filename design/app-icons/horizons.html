@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Afar · Horizon studies</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; background: #f5f1e9; color: #222320; font-family: "Helvetica Neue", Arial, sans-serif; }
+main { max-width: 1560px; margin: 0 auto; padding: clamp(24px, 4vw, 68px); }
+header { display: flex; align-items: baseline; justify-content: space-between; border-bottom: 1px solid #ccc9bf; padding-bottom: 18px; margin-bottom: 34px; }
+h1 { margin: 0; font: 500 clamp(36px, 4vw, 62px)/1 Georgia, serif; letter-spacing: -.06em; }
+header p { margin: 0; font-size: 14px; }
+section { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: clamp(12px, 1.25vw, 24px); }
+figure { margin: 0; }
+button { cursor: pointer; }
+.preview { display: block; width: 100%; border: 0; padding: 0; background: transparent; border-radius: 22%; }
+button:focus-visible { outline: 3px solid #367484; outline-offset: 3px; }
+figcaption { display: flex; flex-direction: column; gap: 6px; margin: 16px 2px 0; }
+figcaption strong { font-size: clamp(16px, 1.4vw, 23px); font-weight: 550; letter-spacing: -.035em; }
+figcaption small { color: #67685e; font-size: 13px; }
+.icon { --u: 6.25%; position: relative; display: block; isolation: isolate; aspect-ratio: 1; width: 100%; overflow: hidden; border-radius: 22%;
+  background: radial-gradient(ellipse 68% 36% at 49% 79%, var(--air), transparent 100%), var(--sky); }
+/* The shipped icons take the top-left 1024px crop of this 1050px gallery tile. */
+body.export .icon { width: 1050px; }
+.icon i { display: block; position: absolute; pointer-events: none; }
+/* The drawing uses a 16-unit square:
+   ground width 64u, parent arc diameter 32u, sun diameter 8u, moon diameter 2u. */
+.rim { width: calc(32 * var(--u)); aspect-ratio: 1; border-radius: 50%; left: -105%; top: -1%;
+  background: linear-gradient(128deg, var(--rim) 50%, var(--sun) 92%);
+  mask-image: radial-gradient(circle 104cqw at 47% 51.5%, transparent calc(100% - .18cqw), black 100%); }
+.moon { width: calc(2 * var(--u)); aspect-ratio: 1; border-radius: 50%; top: calc(4.75 * var(--u)); left: calc(4.1 * var(--u));
+  background: var(--moon); mask-image: radial-gradient(circle at 36% 34%, transparent 48.5%, #000 49.5%); }
+.moon-halo { width: 25%; height: 25%; left: 19.4%; top: 23.45%; border-radius: 50%; background: radial-gradient(closest-side, var(--moon), transparent); opacity: .10; }
+.sun { width: calc(8 * var(--u)); aspect-ratio: 1; left: calc(4 * var(--u)); top: calc(11 * var(--u)); border-radius: 50%;
+  background: linear-gradient(var(--sun) 6%, var(--rim) 85%); box-shadow: 0 0 .045em .008em var(--glow); }
+/* The foreground is painted last: the rim, sun, and all their light end at this curve. */
+.ground { width: calc(64 * var(--u)); height: 100%; left: -150%; top: calc(12.15 * var(--u)); border-radius: 50%; background: #05070b; }
+.icon { container-type: inline-size; }
+.sun { font-size: 100cqw; }
+dialog { border: 0; padding: 18px; border-radius: 22px; width: min(470px, 90vw); background: #f5f1e9; color: #222320; }
+dialog::backdrop { background: #10151ac9; }
+dialog footer { margin: 14px 4px 0; display: flex; justify-content: space-between; align-items: center; }
+dialog button { background: transparent; border: 1px solid #aba99f; padding: 6px 12px; border-radius: 18px; color: inherit; }
+@media (max-width: 800px) { section { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 26px; } }
+</style>
+</head>
+<body>
+<main><header><h1>Afar</h1><p>Horizon studies</p></header><section aria-label="Five color studies"></section></main>
+<dialog aria-labelledby="enlarged-title"><div id="enlarged"></div><footer><strong id="enlarged-title"></strong><button type="button" autofocus>Close</button></footer></dialog>
+<script id="palettes" type="application/json">
+[
+  {"id": "FirstLight", "name": "First Light", "time": "Sunrise", "sky": "#0a1827", "air": "#794128", "rim": "#fc9249", "sun": "#ffda88", "moon": "#a8d9ec", "glow": "#ffac594d"},
+  {"id": "SeaGlass", "name": "Sea Glass", "time": "Sunrise", "sky": "#0b2028", "air": "#675044", "rim": "#f69d76", "sun": "#ffe9ba", "moon": "#8ee2ca", "glow": "#ffc99655"},
+  {"id": "Afterglow", "name": "Afterglow", "time": "Sunset", "sky": "#191320", "air": "#793742", "rim": "#ff814a", "sun": "#ffbc89", "moon": "#f4abc0", "glow": "#ff8c6c55"},
+  {"id": "VioletHour", "name": "Violet Hour", "time": "Sunset", "sky": "#181528", "air": "#664365", "rim": "#eb8887", "sun": "#ffc6a6", "moon": "#c6b3ff", "glow": "#ff9f8b52"},
+  {"id": "BlueHour", "name": "Blue Hour", "time": "Late sunset", "sky": "#0d162e", "air": "#344269", "rim": "#b78ffc", "sun": "#ff9966", "moon": "#94c5ff", "glow": "#ff957655"}
+]
+</script>
+<script>
+const palettes = JSON.parse(document.querySelector("#palettes").textContent);
+const dialog = document.querySelector('dialog');
+function drawIcon(palette) {
+  const icon = document.createElement('span');
+  icon.className = 'icon';
+  icon.setAttribute('aria-hidden', 'true');
+  for (const key of ['sky', 'air', 'rim', 'sun', 'moon', 'glow']) icon.style.setProperty('--' + key, palette[key]);
+  for (const layer of ['moon-halo','moon','sun','rim','ground']) {
+    const shape = document.createElement('i');
+    shape.className = layer;
+    icon.append(shape);
+  }
+  return icon;
+}
+const exportID = new URLSearchParams(location.search).get('icon');
+if (exportID) {
+  const palette = palettes.find(item => item.id === exportID);
+  document.body.className = 'export';
+  document.body.replaceChildren(drawIcon(palette));
+} else {
+  buildGallery();
+}
+function buildGallery() {
+  for (const palette of palettes) {
+    const figure = document.createElement('figure');
+    const button = document.createElement('button');
+    button.className = 'preview';
+    button.setAttribute('aria-label', 'Enlarge ' + palette.name);
+    button.append(drawIcon(palette));
+    const caption = document.createElement('figcaption');
+    const name = document.createElement('strong');
+    name.textContent = palette.name;
+    const time = document.createElement('small');
+    time.textContent = palette.time;
+    caption.append(name, time);
+    button.onclick = () => {
+      document.querySelector('#enlarged').replaceChildren(drawIcon(palette));
+      document.querySelector('#enlarged-title').textContent = palette.name;
+      dialog.showModal();
+    };
+    figure.append(button, caption);
+    document.querySelector('section').append(figure);
+  }
+  dialog.querySelector('button').onclick = () => dialog.close();
+}
+</script>
+</body></html>

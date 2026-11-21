@@ -1,4 +1,4 @@
-# VNC
+# Afar
 
 A minimal VNC client for iPhone, built for the iPhone Duo. SwiftUI on top of
 [RoyalVNCKit](https://github.com/royalapplications/royalvnc).
@@ -11,6 +11,10 @@ The Xcode project is generated from `project.yml`:
 xcodegen generate
 open VNC.xcodeproj
 ```
+
+## App icons
+
+The [icon source and export recipe](design/app-icons/README.md) recreate all five Home Screen icons and their Settings previews.
 
 ## Controls
 
