@@ -36,6 +36,7 @@ targets:
     sources: [Tests]
     dependencies:
       - target: VNC
+      - package: RoyalVNCKit
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

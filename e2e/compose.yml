@@ -1,0 +1,12 @@
+services:
+  vnc:
+    build: .
+    env_file: test.env
+    # The default bridge avoids allocating a per-project network.
+    network_mode: bridge
+    ports:
+      - "127.0.0.1:5901:5900"
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "5900"]
+      interval: 1s
+      retries: 30
