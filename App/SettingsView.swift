@@ -1,26 +1,6 @@
 import SwiftUI
 import UIKit
 
-private enum AppIcon: String, CaseIterable {
-    case firstLight = "FirstLight"
-    case seaGlass = "SeaGlass"
-    case afterglow = "Afterglow"
-    case violetHour = "VioletHour"
-    case blueHour = "BlueHour"
-
-    var title: String {
-        switch self {
-        case .firstLight: "First Light"
-        case .seaGlass: "Sea Glass"
-        case .afterglow: "Afterglow"
-        case .violetHour: "Violet Hour"
-        case .blueHour: "Blue Hour"
-        }
-    }
-
-    var alternateName: String? { self == .firstLight ? nil : rawValue }
-}
-
 struct SettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedName = UIApplication.shared.alternateIconName

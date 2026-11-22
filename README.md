@@ -12,9 +12,15 @@ xcodegen generate
 open VNC.xcodeproj
 ```
 
+The launch animation is a Metal shader, so Xcode needs its Metal Toolchain component:
+
+```sh
+xcodebuild -downloadComponent MetalToolchain
+```
+
 ## App icons
 
-The [icon source and export recipe](design/app-icons/README.md) recreate all five Home Screen icons and their Settings previews.
+The [icon source and export recipe](design/app-icons/README.md) recreate all five Home Screen icons and their Settings previews. The launch screen redraws the chosen icon from the same recipe and animates it.
 
 ## Controls
 

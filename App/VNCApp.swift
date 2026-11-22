@@ -11,9 +11,19 @@ struct VNCApp: App {
 
 private struct RootView: View {
     @State private var session: VNCSession?
+    @State private var launching = true
 
     var body: some View {
-        content.onChange(of: session?.status) {
+        ZStack {
+            content
+            if launching {
+                LaunchView(palette: AppIcon.current.palette) { launching = false }
+                    .transition(.opacity.combined(with: .scale(scale: 1.15)))
+                    .zIndex(1)
+            }
+        }
+        .animation(.easeInOut(duration: 0.55), value: launching)
+        .onChange(of: session?.status) {
             guard let session, session.status == .connected else { return }
             SavedPassword.save(session.credentials.password, for: session.endpoint, username: session.credentials.username)
         }
