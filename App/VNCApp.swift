@@ -32,6 +32,7 @@ private struct RootView: View {
     var body: some View {
         ZStack {
             content
+                .disabled(incomingLink != nil)
                 .accessibilityHidden(incomingLink != nil)
             if launching {
                 LaunchView(palette: AppIcon.current.palette) { launching = false }
@@ -109,8 +110,8 @@ private struct RootView: View {
         watchError = nil
         switch mode {
         case .control: session = VNCSession(endpoint: endpoint, credentials: credentials)
-        case .watch:
-            watch = WatchRequest(endpoint: endpoint, credentials: credentials)
+        case .watch, .macControl:
+            watch = WatchRequest(endpoint: endpoint, credentials: credentials, control: mode == .macControl)
         }
     }
 }

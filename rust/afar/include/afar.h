@@ -25,3 +25,17 @@ bool afar_watch_confirm(AfarWatch *, const char *username, const char *password)
 AfarFrame afar_watch_take_frame(const AfarWatch *);
 void afar_watch_free_frame(AfarFrame);
 void afar_watch_free(AfarWatch *);
+
+// Control is selected before login. Events require a live control session.
+// Coordinates are framebuffer pixels. Buttons 1–3 are left/middle/right.
+// Keys use standard X11 keysyms. Release held input on focus loss.
+// A false return means the event was not accepted (state, value or queue limit).
+AfarWatch *afar_desktop_start(const char *host, uint16_t port, bool control);
+bool afar_desktop_move(const AfarWatch *, uint16_t x, uint16_t y);
+bool afar_desktop_button(const AfarWatch *, uint16_t x, uint16_t y, uint8_t button, bool down);
+bool afar_desktop_key(const AfarWatch *, uint32_t keysym, bool down);
+bool afar_desktop_release(const AfarWatch *);
+enum { AFAR_WHEEL_UP, AFAR_WHEEL_DOWN, AFAR_WHEEL_LEFT, AFAR_WHEEL_RIGHT };
+bool afar_desktop_scroll(const AfarWatch *, uint16_t x, uint16_t y, uint8_t direction);
+// Zero means the scalar has no supported text mapping.
+uint32_t afar_text_keysym(uint32_t scalar);

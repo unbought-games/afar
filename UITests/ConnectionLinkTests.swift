@@ -97,12 +97,15 @@ func dismissFixturePasswordPrompt(in app: XCUIApplication) {
     // The system may present its password manager over the desktop after login.
     let owners = [app, XCUIApplication(bundleIdentifier: "com.apple.springboard"),
                   XCUIApplication(bundleIdentifier: "com.apple.SafariViewService")]
-    for owner in owners where owner.state != .notRunning {
-        let dismiss = owner.buttons["Not Now"]
-        if dismiss.exists && dismiss.isHittable {
+    let deadline = Date.now.addingTimeInterval(4)
+    repeat {
+        for owner in owners where owner.state != .notRunning {
+            let dismiss = owner.buttons["Not Now"]
+            guard dismiss.exists && dismiss.isHittable else { continue }
             dismiss.tap()
             _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: dismiss)], timeout: 5)
             return
         }
-    }
+        RunLoop.current.run(until: Date.now.addingTimeInterval(0.15))
+    } while Date.now < deadline
 }

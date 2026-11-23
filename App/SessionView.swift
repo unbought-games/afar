@@ -2,7 +2,9 @@ import RoyalVNCKit
 import SwiftUI
 
 struct SessionView: View {
-    let session: VNCSession
+    let session: any DesktopSession
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.isEnabled) private var enabled
     @State private var showsKeyboard = false
 
     var body: some View {
@@ -10,6 +12,9 @@ struct SessionView: View {
             Color.black.ignoresSafeArea()
             RemoteScreen(session: session, showsKeyboard: showsKeyboard)
         }
+        .onChange(of: phase) { if phase != .active { session.releaseInput() } }
+        .onChange(of: enabled) { if !enabled { session.releaseInput() } }
+        .onDisappear { session.releaseInput() }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             KeyBar(session: session, showsKeyboard: $showsKeyboard)
         }
@@ -17,12 +22,13 @@ struct SessionView: View {
 }
 
 private struct KeyBar: View {
-    let session: VNCSession
+    let session: any DesktopSession
     @Binding var showsKeyboard: Bool
 
     private static let keys: [(label: String, name: String, key: VNCKeyCode)] = [
         ("esc", "Escape", .escape),
         ("⇥", "Tab", .tab),
+        ("↵", "Return", .return),
         ("←", "Left", .leftArrow),
         ("↓", "Down", .downArrow),
         ("↑", "Up", .upArrow),

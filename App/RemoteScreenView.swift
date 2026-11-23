@@ -1,8 +1,9 @@
 import SwiftUI
 import UIKit
+import RoyalVNCKit
 
 struct RemoteScreen: UIViewRepresentable {
-    let session: VNCSession
+    let session: any DesktopSession
     let showsKeyboard: Bool
 
     func makeUIView(context: Context) -> RemoteScreenView {
@@ -25,7 +26,7 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private static let minimumCursorScale: CGFloat = 0.5
     private static let fallbackCursorSize: CGFloat = 10
 
-    private let session: VNCSession
+    private let session: any DesktopSession
     private let imageLayer = CALayer()
     private let cursorLayer = CALayer()
     private var zoom: CGFloat = 1
@@ -34,7 +35,7 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private lazy var movePan = UIPanGestureRecognizer(target: self, action: #selector(handleMove))
     private lazy var dragPress = UILongPressGestureRecognizer(target: self, action: #selector(handleDrag))
 
-    init(session: VNCSession) {
+    init(session: any DesktopSession) {
         self.session = session
         super.init(frame: .zero)
 
@@ -57,9 +58,26 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         let rightClick = UITapGestureRecognizer(target: self, action: #selector(handleRightClick))
         rightClick.numberOfTouchesRequired = 2
         let scroll = UIPanGestureRecognizer(target: self, action: #selector(handleScroll))
+        scroll.allowedScrollTypesMask = .all
         scroll.minimumNumberOfTouches = 2
         scroll.maximumNumberOfTouches = 2
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch))
+
+        let finger = NSNumber(value: UITouch.TouchType.direct.rawValue)
+        for recognizer in [movePan, dragPress, click, rightClick, pinch] {
+            recognizer.allowedTouchTypes = [finger]
+        }
+
+        let mouse = NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover))
+        let primary = UITapGestureRecognizer(target: self, action: #selector(handleMouseClick))
+        let secondary = UITapGestureRecognizer(target: self, action: #selector(handleMouseClick))
+        secondary.buttonMaskRequired = .secondary
+        let drag = UIPanGestureRecognizer(target: self, action: #selector(handleMouseDrag))
+        for recognizer in [hover, primary, secondary, drag] {
+            recognizer.allowedTouchTypes = [mouse]
+            addGestureRecognizer(recognizer)
+        }
 
         for recognizer in [movePan, dragPress, click, rightClick, scroll, pinch] {
             addGestureRecognizer(recognizer)
@@ -129,6 +147,33 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     // MARK: Gestures
+
+    @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
+        guard recognizer.state == .began || recognizer.state == .changed else { return }
+        session.movePointer(to: viewport.remotePoint(for: recognizer.location(in: self)))
+    }
+
+    @objc private func handleMouseClick(_ recognizer: UITapGestureRecognizer) {
+        session.movePointer(to: viewport.remotePoint(for: recognizer.location(in: self)))
+        session.click(recognizer.buttonMaskRequired == .secondary ? .right : .left)
+    }
+
+    @objc private func handleMouseDrag(_ recognizer: UIPanGestureRecognizer) {
+        let position = recognizer.location(in: self)
+        switch recognizer.state {
+        case .began:
+            let travel = recognizer.translation(in: self)
+            let origin = CGPoint(x: position.x - travel.x, y: position.y - travel.y)
+            session.movePointer(to: viewport.remotePoint(for: origin))
+            session.setButton(.left, isDown: true)
+            session.movePointer(to: viewport.remotePoint(for: position))
+        case .changed:
+            session.movePointer(to: viewport.remotePoint(for: position))
+        case .ended, .cancelled, .failed:
+            session.setButton(.left, isDown: false)
+        default: break
+        }
+    }
 
     @objc private func handleMove(_ recognizer: UIPanGestureRecognizer) {
         session.movePointer(to: viewport.pointer(movedBy: recognizer.translation(in: self)))

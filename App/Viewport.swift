@@ -35,6 +35,13 @@ struct Viewport: Equatable {
         return CGPoint(x: frame.minX + remotePoint.x * scale, y: frame.minY + remotePoint.y * scale)
     }
 
+    func remotePoint(for viewPoint: CGPoint) -> CGPoint {
+        guard scale > 0 else { return pointer }
+        let frame = contentFrame
+        return CGPoint(x: Self.clamp((viewPoint.x - frame.minX) / scale, upTo: content.width - 1),
+                       y: Self.clamp((viewPoint.y - frame.minY) / scale, upTo: content.height - 1))
+    }
+
     /// The pointer after a finger moves by `translation` view points, clamped to the framebuffer.
     func pointer(movedBy translation: CGPoint) -> CGPoint {
         CGPoint(

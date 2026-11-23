@@ -7,16 +7,28 @@ use std::{
 // Swift owns one opaque handle and serializes every call on its main actor.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn afar_watch_start(host: *const c_char, port: u16) -> *mut WatchSession {
+    unsafe { afar_desktop_start(host, port, false) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn afar_desktop_start(
+    host: *const c_char,
+    port: u16,
+    control: bool,
+) -> *mut WatchSession {
     if host.is_null() || port == 0 {
         return ptr::null_mut();
     }
     let Ok(host) = unsafe { CStr::from_ptr(host) }.to_str() else {
         return ptr::null_mut();
     };
-    WatchSession::start(Endpoint {
-        host: host.to_owned(),
-        port,
-    })
+    WatchSession::start_with_control(
+        Endpoint {
+            host: host.to_owned(),
+            port,
+        },
+        control,
+    )
     .map(|s| Box::into_raw(Box::new(s)))
     .unwrap_or(ptr::null_mut())
 }
@@ -111,4 +123,47 @@ unsafe extern "C" fn afar_watch_free(handle: *mut WatchSession) {
             drop(Box::from_raw(handle));
         }
     }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn afar_desktop_move(handle: &WatchSession, x: u16, y: u16) -> bool {
+    handle.send_input(Input::Move(x, y))
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn afar_desktop_button(
+    handle: &WatchSession,
+    x: u16,
+    y: u16,
+    button: u8,
+    down: bool,
+) -> bool {
+    handle.send_input(Input::Button { x, y, button, down })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn afar_desktop_key(handle: &WatchSession, keysym: u32, down: bool) -> bool {
+    handle.send_input(Input::Key { keysym, down })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn afar_desktop_release(handle: &WatchSession) -> bool {
+    handle.send_input(Input::Release)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn afar_desktop_scroll(handle: &WatchSession, x: u16, y: u16, direction: u8) -> bool {
+    let direction = match direction {
+        0 => Wheel::Up,
+        1 => Wheel::Down,
+        2 => Wheel::Left,
+        3 => Wheel::Right,
+        _ => return false,
+    };
+    handle.send_input(Input::Scroll { x, y, direction })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn afar_text_keysym(scalar: u32) -> u32 {
+    char::from_u32(scalar).and_then(text_keysym).unwrap_or(0)
 }

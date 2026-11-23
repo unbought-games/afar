@@ -5,6 +5,7 @@ struct WatchRequest: Identifiable {
     let id = UUID()
     let endpoint: Endpoint
     let credentials: Credentials
+    let control: Bool
 }
 
 struct WatchDesktopView: View {
@@ -15,6 +16,7 @@ struct WatchDesktopView: View {
     @State private var handle: OpaquePointer?
     @State private var status = AFAR_CONNECTING
     @State private var peer = ""
+    @State private var controls: RustDesktopSession?
     @State private var frame: CGImage?
 
     init(request: WatchRequest, finish: @escaping (String?) -> Void) {
@@ -26,7 +28,27 @@ struct WatchDesktopView: View {
 
     private var account: String { username.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    private var confirmationHint: String {
+        #if targetEnvironment(simulator)
+        if peer.hasPrefix("127.") || peer.hasPrefix("[::1]:") {
+            return "Sign in to the desktop running on this simulator’s Mac."
+        }
+        #endif
+        return "Check that Tailscale is connected and this address belongs to your Mac before signing in."
+    }
+
     var body: some View {
+        Group {
+            if let controls {
+                SessionView(session: controls)
+            } else {
+                connectionView
+            }
+        }
+        .task { await run() }
+    }
+
+    private var connectionView: some View {
         VStack(spacing: 16) {
             if let frame {
                 Image(decorative: frame, scale: 1)
@@ -41,7 +63,7 @@ struct WatchDesktopView: View {
                 Text("Confirm Mac").font(.title2.bold())
                 Text(request.endpoint.host)
                 Text(peer).monospaced().textSelection(.enabled)
-                Text("Check that Tailscale is connected and this address belongs to your Mac before signing in.")
+                Text(confirmationHint)
                     .multilineTextAlignment(.center)
                 TextField("Mac username", text: $username)
                     .textContentType(.username)
@@ -60,7 +82,6 @@ struct WatchDesktopView: View {
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
         .textFieldStyle(.roundedBorder)
-        .task { await run() }
     }
 
     private func confirm() {
@@ -75,12 +96,16 @@ struct WatchDesktopView: View {
     }
 
     @MainActor private func run() async {
-        guard let session = afar_watch_start(request.endpoint.host, request.endpoint.port) else {
+        guard let session = afar_desktop_start(request.endpoint.host, request.endpoint.port, request.control) else {
             finish("Couldn’t start the Rust viewer.")
             return
         }
         handle = session
-        defer { handle = nil; afar_watch_free(session) }
+        defer {
+            controls?.detach()
+            handle = nil
+            afar_watch_free(session)
+        }
         var detail = [CChar](repeating: 0, count: 512)
         while !Task.isCancelled {
             let code = Int(afar_watch_status(session, &detail, detail.count))
@@ -100,12 +125,18 @@ struct WatchDesktopView: View {
                         finish("Couldn’t display the Mac’s screen.")
                         return
                     }
-                    if frame == nil {
+                    if frame == nil && controls == nil {
                         UserDefaults.standard.set(account, forKey: "username")
                         SavedPassword.save(password, for: request.endpoint, username: account)
                         password = ""
                     }
-                    frame = image
+                    if request.control {
+                        let desktop = controls ?? RustDesktopSession(handle: session, finish: finish)
+                        desktop.update(image)
+                        if controls == nil { controls = desktop }
+                    } else {
+                        frame = image
+                    }
                 }
             }
             do { try await Task.sleep(for: .milliseconds(code == AFAR_LIVE ? 33 : 100)) }

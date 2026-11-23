@@ -1,7 +1,9 @@
-//! View an existing Mac Screen Sharing console over a confirmed tailnet route.
+//! View or control an existing Mac Screen Sharing console over a confirmed tailnet route.
 mod ard;
 mod desktop;
 mod ffi;
+mod input;
+pub use input::{Input, Wheel, text_keysym};
 mod route;
 
 use crate::Endpoint;
@@ -39,6 +41,8 @@ struct State {
 struct Shared {
     state: Mutex<State>,
     consumed: Notify,
+    input: input::Queue,
+    control: bool,
 }
 impl Shared {
     fn set(&self, status: Status) {
@@ -67,7 +71,13 @@ pub struct WatchSession {
 
 impl WatchSession {
     pub fn start(endpoint: Endpoint) -> io::Result<Self> {
+        Self::start_with_control(endpoint, false)
+    }
+
+    pub fn start_with_control(endpoint: Endpoint, control: bool) -> io::Result<Self> {
         let shared = Arc::new(Shared {
+            input: input::Queue::default(),
+            control,
             state: Mutex::new(State {
                 status: Status::Connecting,
                 frame: None,
@@ -75,7 +85,7 @@ impl WatchSession {
             consumed: Notify::new(),
         });
         let (login, answer) = oneshot::channel();
-        let (cancel, stop) = oneshot::channel();
+        let (cancel, mut stop) = oneshot::channel();
         let worker = shared.clone();
         std::thread::Builder::new()
             .name("afar-watch".into())
@@ -85,11 +95,12 @@ impl WatchSession {
                         .enable_all()
                         .build()?;
                     runtime.block_on(async {
-                        tokio::select! {
+                        let socket = tokio::select! {
                             biased;
-                            _ = stop => Ok(()),
-                            result = run_session(endpoint, answer, worker.clone()) => result,
-                        }
+                            _ = &mut stop => return Ok(()),
+                            result = authenticate(endpoint, answer, worker.clone()) => result?,
+                        };
+                        desktop::watch(socket, worker.clone(), stop).await
                     })
                 };
                 let reason = run().err().map(|e| e.to_string()).unwrap_or_default();
@@ -106,7 +117,8 @@ impl WatchSession {
         self.shared.state.lock().unwrap().status.clone()
     }
     pub fn confirm(&mut self, credentials: Credentials) -> bool {
-        matches!(self.status(), Status::ConfirmPeer(_))
+        self.cancel.is_some()
+            && matches!(self.status(), Status::ConfirmPeer(_))
             && self
                 .login
                 .take()
@@ -119,6 +131,16 @@ impl WatchSession {
         }
         frame
     }
+    pub fn send_input(&self, input: Input) -> bool {
+        if self.cancel.is_none() || !self.shared.control || !matches!(self.status(), Status::Live) {
+            return false;
+        }
+        if matches!(input, Input::Button {button, ..} if !(1..=3).contains(&button)) {
+            return false;
+        }
+        self.shared.input.push(input)
+    }
+
     pub fn disconnect(&mut self) {
         if let Some(tx) = self.cancel.take() {
             let _ = tx.send(());
@@ -132,11 +154,11 @@ impl Drop for WatchSession {
     }
 }
 
-async fn run_session(
+async fn authenticate(
     endpoint: Endpoint,
     answer: oneshot::Receiver<Credentials>,
     shared: Arc<Shared>,
-) -> io::Result<()> {
+) -> io::Result<tokio::net::TcpStream> {
     let mut socket = deadline(route::connect(&endpoint.host, endpoint.port)).await?;
     socket.set_nodelay(true)?;
     let peer = socket.peer_addr()?;
@@ -146,7 +168,7 @@ async fn run_session(
     shared.set(Status::Authenticating);
     deadline(ard::login(&mut socket, key, credentials)).await?;
     shared.set(Status::WaitingForScreen);
-    desktop::watch(socket, shared).await
+    Ok(socket)
 }
 
 #[cfg(test)]
@@ -280,7 +302,11 @@ mod fixture_tests {
             session.take_frame()
         });
         assert_eq!((frame.width, frame.height), (1024, 768));
-        assert!(frame.pixels.chunks_exact(4).any(|p| p[0] != 0));
+        assert!(
+            !session.send_input(Input::Move(10, 10)),
+            "view-only session accepted input"
+        );
+        assert!(frame.pixels.as_chunks::<4>().0.iter().any(|p| p[0] != 0));
         session.disconnect();
     }
 

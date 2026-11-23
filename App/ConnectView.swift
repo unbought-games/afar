@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum ConnectionMode { case control, watch }
+enum ConnectionMode { case control, macControl, watch }
 
 struct ConnectView: View {
     let failure: String?
@@ -59,11 +59,14 @@ struct ConnectView: View {
                     Button(replacingSession ? "Disconnect and Connect" : "Connect") { connect(.control) }
                         .accessibilityIdentifier(reviewingLink ? "review-connect" : "connect")
                         .disabled(endpoint == nil)
+                    Button(replacingSession ? "Disconnect and Control Mac" : "Control Mac") { connect(.macControl) }
+                        .accessibilityIdentifier(reviewingLink ? "review-control-mac" : "control-mac")
+                        .disabled(endpoint == nil)
                     Button(replacingSession ? "Disconnect and Watch Desktop" : "Watch Desktop") { connect(.watch) }
                         .accessibilityIdentifier(reviewingLink ? "review-watch-desktop" : "watch-desktop")
                         .disabled(endpoint == nil)
                 } footer: {
-                    Text("Watch Desktop uses your Mac account and Tailscale for a view-only connection.")
+                    Text("Control Mac and Watch Desktop use your Mac account over Tailscale. Watch Desktop is view only.")
                 }
             }
             .onSubmit { connect(.control) }

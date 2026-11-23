@@ -1,4 +1,4 @@
-//! Portable VNC endpoint parsing and Mac view-only sessions for Afar clients.
+//! Portable VNC endpoint parsing and Mac desktop sessions for Afar clients.
 use std::net::Ipv6Addr;
 use url::Host;
 

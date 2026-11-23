@@ -20,22 +20,7 @@ final class WatchDesktopTests: XCTestCase {
         try openWatch()
         app.buttons["Cancel"].tap()
         try openWatch()
-        let user = app.textFields["Mac username"]
-        let name = try XCTUnwrap(env["VNC_E2E_ARD_USERNAME"])
-        if user.value as? String != name {
-            user.tap()
-            if let previous = user.value as? String, !previous.isEmpty, previous != user.placeholderValue {
-                user.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count))
-            }
-            user.typeText(name)
-        }
-        let password = app.secureTextFields["Mac password"]
-        let value = password.value as? String
-        if value == nil || value == "" || value == "Mac password" {
-            password.tap()
-            password.typeText(try XCTUnwrap(env["VNC_E2E_ARD_PASSWORD"]))
-        }
-        app.buttons["Sign In"].tap()
+        try signIn(app, env: env)
         let surface = app.descendants(matching: .any)["watch-frame"]
         XCTAssertTrue(surface.waitForExistence(timeout: 15))
         // Sampling the actual presentation proves that the incremental subrectangle
@@ -62,6 +47,104 @@ final class WatchDesktopTests: XCTestCase {
             if hostField.waitForExistence(timeout: 2) { break }
         }
         XCTAssertTrue(hostField.exists)
+    }
+
+    func testControlLocalDesktop() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["VNC_E2E_CONTROL_PORT"] else { throw XCTSkip("Requires the local X11 desktop.") }
+        let app = XCUIApplication()
+        app.launch()
+        app.terminate()
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://127.0.0.1:\(port)")))
+        let control = app.buttons["review-control-mac"]
+        XCTAssertTrue(control.waitForExistence(timeout: 10))
+        control.tap()
+        XCTAssertTrue(app.staticTexts["Confirm Mac"].waitForExistence(timeout: 10))
+        try signIn(app, env: env)
+        let surface = app.descendants(matching: .any)["Remote desktop"]
+        XCTAssertTrue(surface.waitForExistence(timeout: 15))
+        dismissFixturePasswordPrompt(in: app)
+        app.buttons["Show Keyboard"].tap()
+        app.typeText("afar-input-check\n")
+        try await waitForColor(0x773399, on: surface)
+        let usesMouse = UIDevice.current.userInterfaceIdiom == .pad
+        if usesMouse {
+            surface.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        } else {
+            surface.tap()
+        }
+        app.typeText("Afar 42x" + XCUIKeyboardKey.delete.rawValue + "!\n")
+        try await waitForColor(0x2277bb, on: surface)
+        app.buttons["Hide Keyboard"].tap()
+        let start = surface.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = surface.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.55))
+        if usesMouse {
+            start.click(forDuration: 0.65, thenDragTo: end)
+        } else {
+            start.press(forDuration: 0.65, thenDragTo: end)
+        }
+        try await waitForColor(0xdd7711, on: surface)
+        if usesMouse { end.rightClick() }
+        else { surface.twoFingerTap() }
+        try await waitForColor(0xcc3388, on: surface)
+        // XCTest exposes wheel events on iPad. Its iPhone driver has no
+        // two-finger swipe API and rejects synthetic mouse wheel events.
+        if usesMouse {
+            surface.scroll(byDeltaX: 0, deltaY: 120)
+            try await waitForColor(0x22bb55, on: surface)
+        }
+        let result = XCTAttachment(screenshot: app.screenshot())
+        result.name = "X11 desktop after remote input"
+        result.lifetime = .keepAlways
+        add(result)
+        app.buttons["Escape"].tap()
+        app.buttons["Hotkeys"].tap()
+        app.buttons["Disconnect"].tap()
+        XCTAssertTrue(app.textFields["host"].waitForExistence(timeout: 10))
+    }
+
+    private func signIn(_ app: XCUIApplication, env: [String: String]) throws {
+        let user = app.textFields["Mac username"]
+        let name = try XCTUnwrap(env["VNC_E2E_ARD_USERNAME"])
+        if user.value as? String != name {
+            user.tap()
+            if let previous = user.value as? String, !previous.isEmpty, previous != user.placeholderValue {
+                user.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count))
+            }
+            user.typeText(name)
+        }
+        let password = app.secureTextFields["Mac password"]
+        let value = password.value as? String
+        if value == nil || value == "" || value == "Mac password" {
+            password.tap()
+            password.typeText(try XCTUnwrap(env["VNC_E2E_ARD_PASSWORD"]))
+        }
+        app.buttons["Sign In"].tap()
+    }
+
+    private func waitForColor(_ rgb: Int, on surface: XCUIElement) async throws {
+        let expected = [rgb >> 16, (rgb >> 8) & 255, rgb & 255]
+        let deadline = ContinuousClock.now + .seconds(8)
+        repeat {
+            let screenshot = surface.screenshot()
+            if let image = screenshot.image.cgImage,
+               let ctx = CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8,
+                                   bytesPerRow: 64, space: CGColorSpaceCreateDeviceRGB(),
+                                   bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+               let data = ctx.data {
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: 16, height: 16))
+                let bytes = data.assumingMemoryBound(to: UInt8.self)
+                let matches = (0..<256).filter { pixel in
+                    (0..<3).allSatisfy { abs(Int(bytes[4 * pixel + $0]) - expected[$0]) < 28 }
+                }
+                if matches.count > 15 { return }
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        } while ContinuousClock.now < deadline
+        let screenshot = XCTAttachment(screenshot: surface.screenshot())
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        throw NSError(domain: "Remote desktop never displayed " + String(rgb, radix: 16), code: 1)
     }
 
     private func showsIncrementalUpdate(_ image: UIImage) -> Bool {

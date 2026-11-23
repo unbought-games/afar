@@ -32,6 +32,7 @@ targets:
           - $(SRCROOT)/rust/afar/src/watch/ard.rs
           - $(SRCROOT)/rust/afar/src/watch/desktop.rs
           - $(SRCROOT)/rust/afar/src/watch/ffi.rs
+          - $(SRCROOT)/rust/afar/src/watch/input.rs
           - $(SRCROOT)/rust/afar/src/watch/mod.rs
           - $(SRCROOT)/rust/afar/src/watch/route.rs
         outputFiles:

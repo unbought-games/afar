@@ -1,7 +1,7 @@
-use super::{Frame, Shared, deadline};
+use super::{Frame, Input, Shared, deadline, input::Pressed};
 use std::{io, sync::Arc, time::Duration};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::TcpStream,
     time,
 };
@@ -28,7 +28,11 @@ impl Desktop {
         })
     }
 
-    async fn request(&self, socket: &mut TcpStream, incremental: bool) -> io::Result<()> {
+    async fn request(
+        &self,
+        socket: &mut (impl AsyncWrite + Unpin),
+        incremental: bool,
+    ) -> io::Result<()> {
         let mut msg = [3, u8::from(incremental), 0, 0, 0, 0, 0, 0, 0, 0];
         msg[6..8].copy_from_slice(&self.width.to_be_bytes());
         msg[8..].copy_from_slice(&self.height.to_be_bytes());
@@ -37,7 +41,7 @@ impl Desktop {
 
     async fn raw(
         &mut self,
-        stream: &mut BufReader<TcpStream>,
+        stream: &mut (impl AsyncRead + Unpin),
         x: usize,
         y: usize,
         w: usize,
@@ -87,7 +91,7 @@ async fn initialize(stream: &mut BufReader<TcpStream>) -> io::Result<Desktop> {
     Ok(desktop)
 }
 
-async fn skip_string(stream: &mut BufReader<TcpStream>, max: usize) -> io::Result<()> {
+async fn skip_string(stream: &mut (impl AsyncRead + Unpin), max: usize) -> io::Result<()> {
     let n = stream.read_u32().await? as usize;
     if n > max {
         return Err(io::Error::other("Mac sent too much metadata."));
@@ -103,7 +107,7 @@ async fn skip_string(stream: &mut BufReader<TcpStream>, max: usize) -> io::Resul
 }
 
 async fn update(
-    stream: &mut BufReader<TcpStream>,
+    stream: &mut (impl AsyncRead + Unpin),
     desktop: &mut Desktop,
 ) -> io::Result<(bool, bool)> {
     stream.read_u8().await?;
@@ -146,9 +150,48 @@ async fn update(
     Ok((changed, resized))
 }
 
-pub(super) async fn watch(socket: TcpStream, shared: Arc<Shared>) -> io::Result<()> {
+pub(super) async fn watch(
+    socket: TcpStream,
+    shared: Arc<Shared>,
+    mut stop: tokio::sync::oneshot::Receiver<()>,
+) -> io::Result<()> {
     let mut stream = BufReader::new(socket);
-    let mut desktop = deadline(initialize(&mut stream)).await?;
+    let desktop = tokio::select! {
+        _ = &mut stop => return Ok(()),
+        result = deadline(initialize(&mut stream)) => result?,
+    };
+    let (stream, writer) = tokio::io::split(stream);
+    let writer = tokio::sync::Mutex::new(writer);
+    let geometry = std::cell::Cell::new((desktop.width, desktop.height));
+    let controls = async {
+        let mut pressed = Pressed::default();
+        loop {
+            let event = tokio::select! {
+                biased;
+                _ = &mut stop => {
+                    pressed.send(&mut *writer.lock().await, Input::Release, geometry.get()).await?;
+                    return Ok(());
+                }
+                event = shared.input.next() => event,
+            };
+            pressed
+                .send(&mut *writer.lock().await, event, geometry.get())
+                .await?;
+        }
+    };
+    tokio::select! {
+        result = read_frames(stream, desktop, &shared, &writer, &geometry) => result,
+        result = controls => result,
+    }
+}
+
+async fn read_frames(
+    mut stream: impl AsyncRead + Unpin,
+    mut desktop: Desktop,
+    shared: &Shared,
+    writer: &tokio::sync::Mutex<impl AsyncWrite + Unpin>,
+    geometry: &std::cell::Cell<(u16, u16)>,
+) -> io::Result<()> {
     let first_frame_deadline = time::Instant::now() + Duration::from_secs(30);
     let mut live = false;
     loop {
@@ -162,6 +205,7 @@ pub(super) async fn watch(socket: TcpStream, shared: Arc<Shared>) -> io::Result<
         match kind {
             0 => {
                 let (changed, resized) = deadline(update(&mut stream, &mut desktop)).await?;
+                geometry.set((desktop.width, desktop.height));
                 if changed {
                     shared.publish(Frame {
                         width: desktop.width,
@@ -173,7 +217,7 @@ pub(super) async fn watch(socket: TcpStream, shared: Arc<Shared>) -> io::Result<
                     shared.consumed.notified().await;
                 }
                 time::sleep(Duration::from_millis(25)).await;
-                deadline(desktop.request(stream.get_mut(), !resized)).await?;
+                deadline(desktop.request(&mut *writer.lock().await, !resized)).await?;
             }
             2 => {} // Bell
             3 => {
@@ -195,6 +239,69 @@ mod tests {
     fn rejects_empty_or_oversize_desktops_before_allocating() {
         assert!(Desktop::new(0, 1024).is_err());
         assert!(Desktop::new(u16::MAX, u16::MAX).is_err());
+    }
+
+    #[tokio::test]
+    async fn input_and_release_reach_peer_while_frame_is_unconsumed() {
+        use super::super::{State, Status, input::Queue};
+        use std::sync::Mutex;
+        use tokio::sync::{Notify, oneshot};
+
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                status: Status::WaitingForScreen,
+                frame: None,
+            }),
+            consumed: Notify::new(),
+            input: Queue::default(),
+            control: true,
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (client, server) = tokio::join!(
+            TcpStream::connect(listener.local_addr().unwrap()),
+            listener.accept()
+        );
+        let (stop, stopped) = oneshot::channel();
+        let peer = async {
+            let mut socket = server.unwrap().0;
+            assert_eq!(socket.read_u8().await.unwrap(), 1);
+            // ServerInit: a single pixel, empty desktop name.
+            let mut init = [0; 24];
+            init[1] = 1;
+            init[3] = 1;
+            socket.write_all(&init).await.unwrap();
+            socket.read_exact(&mut [0; 46]).await.unwrap(); // format, encodings, first request
+            let mut frame = [0; 20];
+            frame[3] = 1;
+            frame[9] = 1;
+            frame[11] = 1;
+            socket.write_all(&frame).await.unwrap();
+            while shared.state.lock().unwrap().status != Status::Live {
+                tokio::task::yield_now().await;
+            }
+            shared.input.push(Input::Key {
+                keysym: 0xffe1,
+                down: true,
+            });
+            shared.input.push(Input::Button {
+                x: 0,
+                y: 0,
+                button: 1,
+                down: true,
+            });
+            let mut received = [0; 14];
+            socket.read_exact(&mut received).await.unwrap();
+            assert_eq!(received, [4, 1, 0, 0, 0, 0, 0xff, 0xe1, 5, 1, 0, 0, 0, 0]);
+            stop.send(()).unwrap();
+            socket.read_exact(&mut received).await.unwrap();
+            assert_eq!(received, [4, 0, 0, 0, 0, 0, 0xff, 0xe1, 5, 0, 0, 0, 0, 0]);
+        };
+        time::timeout(Duration::from_secs(3), async {
+            let (result, ()) = tokio::join!(watch(client.unwrap(), shared.clone(), stopped), peer);
+            result.unwrap();
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

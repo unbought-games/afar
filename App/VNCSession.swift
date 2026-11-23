@@ -16,7 +16,7 @@ struct RemoteCursor {
 
 @MainActor
 @Observable
-final class VNCSession {
+final class VNCSession: DesktopSession {
     enum Status: Equatable {
         case connecting
         case connected
@@ -30,8 +30,9 @@ final class VNCSession {
     /// Remote pointer position, in framebuffer pixels.
     private(set) var pointer: CGPoint = .zero
     /// One-shot modifiers applied to the next key press.
-    private(set) var heldModifiers: Set<Modifier> = []
+    var heldModifiers: Set<Modifier> = []
 
+    private var pressedButtons: Set<VNCMouseButton> = []
     private var framebuffer: VNCFramebuffer?
     @ObservationIgnored private let connection: VNCConnection
     @ObservationIgnored private nonisolated let hasNewFrame = OSAllocatedUnfairLock(initialState: false)
@@ -79,15 +80,12 @@ final class VNCSession {
 
     func setButton(_ button: VNCMouseButton, isDown: Bool) {
         if isDown {
+            pressedButtons.insert(button)
             connection.mouseButtonDown(button, x: pointerX, y: pointerY)
         } else {
+            pressedButtons.remove(button)
             connection.mouseButtonUp(button, x: pointerX, y: pointerY)
         }
-    }
-
-    func click(_ button: VNCMouseButton) {
-        setButton(button, isDown: true)
-        setButton(button, isDown: false)
     }
 
     func scroll(_ wheel: VNCMouseWheel, steps: Int) {
@@ -103,26 +101,14 @@ final class VNCSession {
 
     // MARK: Keyboard
 
-    func toggle(_ modifier: Modifier) {
-        heldModifiers.formSymmetricDifference([modifier])
+    func send(_ stroke: KeyStroke) {
+        if stroke.isDown { connection.keyDown(stroke.key) }
+        else { connection.keyUp(stroke.key) }
     }
 
-    func press(_ key: VNCKeyCode, modifiers: [Modifier] = []) {
-        let all = Modifier.allCases.filter { heldModifiers.contains($0) || modifiers.contains($0) }
+    func releaseInput() {
         heldModifiers = []
-        for stroke in Keys.strokes(for: key, modifiers: all) {
-            if stroke.isDown {
-                connection.keyDown(stroke.key)
-            } else {
-                connection.keyUp(stroke.key)
-            }
-        }
-    }
-
-    func type(_ text: String) {
-        for key in Keys.keyCodes(forText: text) {
-            press(key)
-        }
+        for button in pressedButtons { setButton(button, isDown: false) }
     }
 
     // MARK: Connection events

@@ -4,15 +4,21 @@ set -eu
 cd "$(dirname "$0")"
 
 docker compose up --detach --build --wait
+set -a
 . ./test.env
+set +a
 
 python3 ard_server.py 5902 "$ARD_USERNAME" "$ARD_PASSWORD" &
-trap 'kill $!' EXIT
+fixture_pid=$!
+trap 'kill "$fixture_pid" 2>/dev/null || true' EXIT
+
+cargo test --locked --manifest-path ../rust/afar/Cargo.toml
+cargo test --locked --manifest-path ../rust/afar/Cargo.toml watch::fixture_tests -- --ignored
 
 simulator=${SIMULATOR_UDID:-$(xcrun simctl list devices booted | grep -Eo '[0-9A-F-]{36}' | head -1)}
 
-TEST_RUNNER_VNC_E2E_PORT=5901 TEST_RUNNER_VNC_E2E_PASSWORD="$VNC_PASSWORD" \
+TEST_RUNNER_VNC_E2E_CONTROL_PORT=5903 TEST_RUNNER_VNC_E2E_PORT=5901 TEST_RUNNER_VNC_E2E_PASSWORD="$VNC_PASSWORD" \
   TEST_RUNNER_VNC_E2E_ARD_PORT=5902 \
   TEST_RUNNER_VNC_E2E_ARD_USERNAME="$ARD_USERNAME" TEST_RUNNER_VNC_E2E_ARD_PASSWORD="$ARD_PASSWORD" \
   xcodebuild test -project ../VNC.xcodeproj -scheme VNC \
-  -destination "platform=iOS Simulator,id=$simulator" "$@"
+  -parallel-testing-enabled NO -destination "platform=iOS Simulator,id=$simulator" "$@"
