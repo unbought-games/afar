@@ -263,6 +263,28 @@ mod fixture_tests {
     }
 
     #[test]
+    #[ignore = "requires the Docker x11vnc desktop"]
+    fn local_x11_desktop() {
+        let mut session = WatchSession::start(Endpoint::parse("127.0.0.1:5903").unwrap()).unwrap();
+        wait(|| matches!(session.status(), Status::ConfirmPeer(_)).then_some(()));
+        assert!(session.confirm(Credentials {
+            username: env::var("ARD_USERNAME").unwrap(),
+            password: Zeroizing::new(env::var("ARD_PASSWORD").unwrap()),
+        }));
+        let frame = wait(|| {
+            assert!(
+                !matches!(session.status(), Status::Closed(_)),
+                "{:?}",
+                session.status()
+            );
+            session.take_frame()
+        });
+        assert_eq!((frame.width, frame.height), (1024, 768));
+        assert!(frame.pixels.chunks_exact(4).any(|p| p[0] != 0));
+        session.disconnect();
+    }
+
+    #[test]
     #[ignore = "requires the local e2e/ard_server.py fixture"]
     fn login_first_frame_incremental_frame_and_disconnect() {
         let endpoint = Endpoint::parse("127.0.0.1:5902").unwrap();

@@ -8,7 +8,8 @@ services:
     tmpfs: ["/tmp"]
     ports:
       - "127.0.0.1:5901:5900"
+      - "127.0.0.1:5903:5903"
     healthcheck:
-      test: ["CMD", "nc", "-z", "localhost", "5900"]
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 5900 && nc -z 127.0.0.1 5903"]
       interval: 1s
       retries: 30

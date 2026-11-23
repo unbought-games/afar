@@ -78,3 +78,12 @@ Run the Rust unit tests with `cargo test --locked --manifest-path rust/afar/Carg
 `localhost:5901`, plus a simulated Apple Remote Desktop authentication server on
 `localhost:5902`. It runs the unit, session and URL-opening UI suites on a booted simulator.
 Running tests directly in Xcode skips the cases that require those servers.
+
+### Local interactive desktop
+
+Run `docker compose -f e2e/compose.yml up -d --build --wait`. The iOS simulator
+can reach the Xvfb desktop and its terminal at `127.0.0.1:5903` using the Mac
+account login in `e2e/test.env`. The fixture performs the type 30 handshake and
+bridges the authenticated stream to x11vnc. Port 5901 serves
+the same display with a classic VNC password. Both ports are published on host
+loopback. Use `docker compose -f e2e/compose.yml down` to stop the desktop.

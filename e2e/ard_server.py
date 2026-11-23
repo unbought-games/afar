@@ -4,12 +4,13 @@
 Accepts one username and password, then serves a 64x64 desktop with a deterministic live update.
 Usage: ard_server.py PORT USERNAME PASSWORD
 """
+import argparse
 import hashlib
 import os
+import select
 import socket
 import struct
 import subprocess
-import sys
 import threading
 
 # The 1024-bit group and generator a Mac sends.
@@ -43,7 +44,7 @@ def c_string(data):
     return data.split(b"\0", 1)[0].decode()
 
 
-def serve(connection, username, password):
+def serve(connection, username, password, x11_port=None):
     with connection:
         connection.sendall(b"RFB 003.889\n")
         read(connection, 12)
@@ -70,11 +71,43 @@ def serve(connection, username, password):
             return
 
         connection.sendall(struct.pack(">I", 0))
+        if x11_port:
+            share_x11(connection, x11_port)
+            return
         read(connection, 1)
         name = b"ard-server"
         pixel_format = struct.pack(">BBBBHHHBBB3x", 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
         connection.sendall(struct.pack(">HH", 64, 64) + pixel_format + struct.pack(">I", len(name)) + name)
         serve_desktop(connection)
+
+
+def share_x11(client, port):
+    """Bridge the fixture login to the local password-protected X desktop."""
+    with socket.create_connection(("127.0.0.1", port)) as backend:
+        if read(backend, 12) != b"RFB 003.008\n":
+            raise ValueError("unexpected x11vnc banner")
+        backend.sendall(b"RFB 003.008\n")
+        offers = read(backend, read(backend, 1)[0])
+        if 2 not in offers:
+            raise ValueError("expected VNC password authentication")
+        backend.sendall(b"\x02")
+        challenge = read(backend, 16)
+        password = os.environ["VNC_PASSWORD"].encode("ascii")[:8].ljust(8, b"\0")
+        key = bytes(int(f"{byte:08b}"[::-1], 2) for byte in password)
+        response = subprocess.run(
+            ["openssl", "enc", "-des-ecb", "-provider", "legacy", "-nopad", "-K", key.hex()],
+            input=challenge, capture_output=True, check=True,
+        )
+        backend.sendall(response.stdout)
+        if read(backend, 4) != bytes(4):
+            raise ValueError("local desktop login failed")
+        while True:
+            ready, _, _ = select.select([client, backend], [], [])
+            for source in ready:
+                data = source.recv(65536)
+                if not data:
+                    return
+                (backend if source is client else client).sendall(data)
 
 
 def serve_desktop(connection):
@@ -108,22 +141,28 @@ def serve_desktop(connection):
             return
 
 
-def handle(connection, username, password):
+def handle(connection, username, password, x11_port):
     try:
-        serve(connection, username, password)
+        serve(connection, username, password, x11_port)
     except (EOFError, OSError):
         pass
 
 
 def main():
-    port, username, password = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("port", type=int)
+    parser.add_argument("username")
+    parser.add_argument("password")
+    parser.add_argument("--x11-port", type=int)
+    parser.add_argument("--bind", default="127.0.0.1")
+    args = parser.parse_args()
     listener = socket.socket()
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listener.bind(("127.0.0.1", port))
+    listener.bind((args.bind, args.port))
     listener.listen()
     while True:
         connection, _ = listener.accept()
-        threading.Thread(target=handle, args=(connection, username, password), daemon=True).start()
+        threading.Thread(target=handle, args=(connection, args.username, args.password, args.x11_port), daemon=True).start()
 
 
 if __name__ == "__main__":
