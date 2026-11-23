@@ -6,8 +6,9 @@ top of [RoyalVNCKit](https://github.com/royalapplications/royalvnc).
 ## Design
 
 The [remote-desktop library design](docs/design/README.md) describes the planned
-Rust engine, starting with VNC, followed by deeper Apple Screen Sharing support
-and eventual RDP support.
+shared Rust engine for Afar, starting with iOS and macOS. The
+[build order](docs/design/README.md#what-order-to-build-this-in) pairs each
+library increment with a working app feature or a new connection.
 
 ## Build
 

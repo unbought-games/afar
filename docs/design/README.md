@@ -1,6 +1,6 @@
 # Afar remote-desktop library design
 
-A design for an owned Rust remote-desktop library, shared by native Windows, iOS/iPadOS, visionOS, macOS, and Linux/Raspberry Pi clients.
+Afar will use one owned, portable Rust remote-desktop library. The first clients are the existing iPhone/iPad app and a native Mac viewer. The same library should serve other practical targets, including Windows, Linux/Raspberry Pi, Android and visionOS, as Afar brings a working client to each.
 
 The Rust library is a design proposal researched on November 22, 2026. The [existing app](../../README.md) targets iPhone and iPad on iOS 17 or later and uses SwiftUI, UIKit, and RoyalVNCKit, pinned at `090b96e` in [project.yml](../../project.yml).
 
@@ -13,15 +13,31 @@ The Rust library is a design proposal researched on November 22, 2026. The [exis
 | Input and display | The app provides local zoom, trackpad gestures with two-axis wheel events, and ASCII-oriented software keyboard input. The proposed library adds shared Unicode and secret typing. [RemoteScreenView.swift](../../App/RemoteScreenView.swift), [text input design](TEXT_INPUT.md) |
 | Test coverage | The Swift app has fixtures for x11vnc and simulated Apple Remote Desktop type 30 login. The proposed library and real Mac compatibility have their own acceptance gates. [EndToEndTests.swift](../../Tests/EndToEndTests.swift), [validation plan](VALIDATION.md) |
 
-Idea numbers in these documents refer to the local feature ranking in `docs/vision/README.md`.
-
-## Recommendation
+## Architecture
 
 Build one public library with independently testable internal modules. Afar owns protocol negotiation, authentication orchestration, codecs for remote-desktop messages, connection lifecycle, recovery, capability reporting, and errors. Use established lower-level libraries for networking, TLS, cryptographic primitives, compression, image decoding, and bindings.
 
 Each application owns its presentation, gestures, window management, operating-system integration, and persistent settings. A Swift iPad app and a Windows desktop app should share the same connection behavior without sharing a prescribed interface.
 
 Start with VNC interoperability. **Apple Screen Sharing compatibility is the first major extension**, including modern Apple login, protected control/input, Apple encodings, virtual displays and High Performance media. The leading product case is a Mac desktop whose remote display fits a phone, rather than merely shrinking an existing monitor. **RDP remains an eventual supported protocol**, after the Apple expansion. Validate the architecture against both before stabilizing the API. Hosting is a separate possible extension, not a first-release requirement.
+
+## What order to build this in
+
+Every Rust feature ships with an Afar experience that calls it. Start each increment by naming what someone can now do, on which client, against which host. Implement the smallest shared behavior that makes that work, put it in a build someone can try, and use their experience to choose the next increment. A newly reachable host, a safer login or a shorter wait for live pixels can all be delivered through an existing screen.
+
+| Order | What someone can try in Afar | Smallest Rust increment and proof |
+| --- | --- | --- |
+| 1 | Tap a `vnc://` link on iPhone, review the destination in the existing Connect form, and open the session. | Bind a Rust endpoint parser to Swift. Start with host and optional port, preserve existing typed addresses, and reject credentials or unsupported link options before saving or logging the address. The app owns URL registration and user confirmation. Connect to the existing x11vnc fixture through RoyalVNCKit and try a rejected link. |
+| 2 | Choose a view-only connection and watch a real desktop change on iPhone. Cancel, disconnect, or see why login failed. | Pick one server configuration, for example TigerVNC with a verified certificate and VNC password. Implement just its RFB handshake, that security method, Raw rectangles, incremental refresh and a bounded surface the app can render. Verify a visible remote change on device and refusal of an untrusted identity. Record the exact working profile. |
+| 3 | Open the same live desktop in an Afar window on a Mac. | Reuse the Swift binding and Rust session from step 2. Add a small native window with Connect, status, display and Disconnect. Verify live updates and closing the window mid-connection. A working second client may need no new Rust API. |
+| 4 | Control that desktop from either client. | Start with a tap or mouse click that visibly activates a remote control. Then deliver basic key input by typing into a remote field. Map native gestures and keys in the apps, share wire events and pressed-state handling in Rust, and verify release on focus loss or disconnect. |
+| 5 | Open a Mac through Apple Screen Sharing, then try a Mac desktop sized for the phone. | Take one host/login profile through to a usable desktop. Once it works, try one portrait mode on eligible hardware and show the geometry the host granted. The [Apple increments](APPLE.md#delivery-within-the-apple-expansion) cover dependencies and evidence for each subsequent unlock. |
+
+**Migrate a connection at a time.** Keep the existing RoyalVNCKit control path available, including legacy Mac login, while the first Rust connection is explicitly view-only. Select the session backend before connecting. Trust or login failure ends that attempt. Move an existing profile to Rust by default once the same host, login, display and controls work through the app. Retire the old path when its remaining profiles have crossed over.
+
+**Choose the next increment from use.** If a check-in is slow, measure time to the first frame presented on the phone, then try one encoding against that same host. If a user cannot type their name, add the text strategy that enters it in their remote field. If returning from the background leaves the screen stale, deliver a fresh frame on resume. Each increment includes the relevant failure case and a repeatable check from the [validation catalogue](VALIDATION.md). Reorder the backlog as those results come in.
+
+**Expand through a client or a connection.** A Windows, Linux, Android or visionOS port starts by opening one supported desktop from that device through the same Rust session. Add bindings and OS adapters as the client needs them. After the Apple expansion, start RDP with one authenticated Windows session visible in an existing Afar client. Hosting remains a separate product decision.
 
 ## Terminology and scope
 
@@ -46,10 +62,10 @@ The owner confirmed implementation ownership, selective open-source adaptation, 
 | [CONNECTION_DETAILS.md](CONNECTION_DETAILS.md) | VeNCrypt/Pi compatibility findings, first-frame and latency metrics, URI parsing and address classification |
 | [PRIOR_ART.md](PRIOR_ART.md) | Research, evidence, ownership and reuse decisions, and source links |
 | [CLIENTS.md](CLIENTS.md) | What every client provides, plus platform-specific obligations |
-| [VALIDATION.md](VALIDATION.md) | Interoperability matrix, failure scenarios, resource budgets, and proposed delivery gates |
+| [VALIDATION.md](VALIDATION.md) | Interoperability matrix, failure scenarios, resource budgets and how to verify each increment |
 | [HOSTING.md](HOSTING.md) | Separate architecture and limitations if hosting is requested later |
 
-## Requirements worth adding
+## Longer-term design requirements
 
 1. **A measurable compatibility promise:** exact server versions, authentication modes, encodings, and operating systems tested.
 2. **Keyboard correctness:** international layouts, IME composition, modifiers, shortcuts, and focus loss need dedicated design.

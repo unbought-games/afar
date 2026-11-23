@@ -2,6 +2,8 @@
 
 Afar supplies consistent protocol behavior and facts. Each client chooses how to present and interact with them. These are integration responsibilities, not prescribed screens or a shared UI framework.
 
+Deliver the first live session on iOS/iPadOS and macOS. For each later port, bring up the same supported host profile through a native app and validate its device-specific behavior. Apply the responsibilities below as features reach that client. [Product build order](README.md#what-order-to-build-this-in)
+
 ## Common responsibilities
 
 | Client supplies | Afar supplies |
@@ -58,6 +60,10 @@ A useful minimal client needs connection entry, a display view, input handling, 
 - Preserve a visible cancellation path during authentication and retries. Dismissing a view must cancel its challenges and release subscriptions safely.
 - For the phone-shaped Mac desktop, express desired logical size and backing scale separately, use the host-confirmed geometry for input mapping, and decide when rotation or keyboard appearance merits a remote resize. Show an unsupported portrait mode honestly instead of presenting a local crop as a newly created Mac display.
 - Handle audio-session interruption and unavailable decoder profiles independently from the control connection. Do not assume every iPhone/iPad hardware decoder accepts the exact HEVC 4:4:4 profile offered by the peer.
+
+## Android
+
+Start with a native connection form and a live surface backed by the shared Rust session. The app owns touch and IME input, credential storage, and activity/surface lifecycle. Verify that recreating the view detaches the old renderer and that canceling a connection releases its callbacks on a device.
 
 ## visionOS
 

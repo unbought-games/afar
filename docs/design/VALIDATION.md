@@ -1,6 +1,10 @@
-# Validation and proposed delivery plan
+# Validating each Afar increment
 
-These are proposed verification gates for the owned Rust engine. The existing Swift suite gives a starting point with x11vnc and a simulated Apple Remote Desktop type 30 peer. The real-host and hardware tests below establish compatibility for the new engine. [Current app baseline](README.md#current-app-baseline)
+Use the [build order](README.md#what-order-to-build-this-in) to select one app outcome. For each increment:
+
+1. Exercise the feature from its normal entry point in the Afar app. Record the client build/device, host configuration, action and observed result. For a performance change, compare before and after on the same setup.
+2. Add a repeatable check for that result and its relevant failure paths. The existing Swift tests cover x11vnc and simulated Apple type 30 login. Keep those passing as paths migrate, and verify new support against the real peer before claiming it.
+3. Apply the security, resource and lifecycle checks below to the behavior the increment exposes. Update the ledger with its tested scope and limitations. Use that build to decide what to tackle next.
 
 ## Build a compatibility ledger
 
@@ -123,7 +127,7 @@ Provisional starting profiles, to be calibrated on devices:
 
 These are proposed limits, not benchmark results or promises that every 4K session fits. Account for decoder workspaces and compressed input as well as canonical and leased frames; fail a proposed allocation that would exceed the remaining budget. Native codec/GPU allocations need separate accounting where they cannot be measured precisely. A process-wide budget must constrain the sum of multiple sessions.
 
-A first implementation must also choose explicit maximum dimensions, compressed-message bytes, rectangle counts, control/input queue lengths, partial-message deadlines and decode-work budgets. Reject configurations whose limits are mutually inconsistent. Do not publish performance targets as achieved until measured on the release device matrix.
+Set explicit limits as each path reaches the app. Bound dimensions, rectangle counts, partial-message deadlines and decode work with the first framebuffer path. Bound compressed input and input queues when their respective capabilities land. Reject configurations whose limits are mutually inconsistent. Do not publish performance targets as achieved until measured on the release device matrix.
 
 ## Scripted peer and built-in demo
 
@@ -134,19 +138,3 @@ Keep deterministic scenario data separate from fault-injection controls. Tests u
 Use a distinct demo identity/transport flag that cannot grant trust to a network endpoint. Production pin/auth policy must never inherit a demo bypass. Consumer demos reject real credential imports and secret-typing operations; secret tests use synthetic canaries in the dedicated test harness. Clipboard operations affect only synthetic demo state unless a client separately requests real local clipboard access. Reset erases demo state and leaves user profiles untouched.
 
 Ship only safe demo scenarios in application builds. Malformed/fuzz/failure fixtures and diagnostic payload capture stay in test tooling or explicit developer features. The demo adds no telemetry, downloads, shell execution or arbitrary remote resource access. It is useful for onboarding and UI testing, but cannot replace independent server interoperability or real-device performance measurements.
-
-## Delivery gates
-
-**Gate 1 — contracts and feasibility.** Choose license, minimum OS versions, compiler policy, Pi baseline and exact lower-level dependencies. Include visionOS device/simulator cross-build and dependency feasibility. Validate Swift/native bindings and ownership, text/secret contracts, URI helpers and measurement semantics. Review the common API against base RFB, the first-major-extension Apple control/media/display requirements, and later RDP scenarios. Keep owning the engine as a fixed requirement.
-
-**Gate 2 — owned RFB engine.** Implement incremental parsing, state machines, secure method selection, core encodings and canonical surfaces, plus text planning, LED state and negotiated Fence health support. Keep a headless harness with a reusable safe demo scenario. Golden tests, fuzzing, secret-handling and bounded-memory tests pass before broad client integration.
-
-**Gate 3 — usable native integration.** Prove at least one desktop client and a real iOS device can render, authenticate, cancel and reconnect correctly. These are minimal integration harnesses, not prescribed product UI. Exercise all requested OS build targets early.
-
-**Gate 4 — supported VNC release.** Complete the selected server matrix including PiKVM/Pi OS, hardware Pi testing, the chosen visionOS support matrix, safe encrypted route, error contract, redacted diagnostics, text/secret/clipboard policies, quick-check-in benchmarks, lifecycle and FFI failure tests. Publish a compatibility ledger, macOS-beta coverage and known limitations. Buildability is not a substitute for device testing.
-
-**Gate 5 — first major extension: Apple.** Follow the staged plan in [APPLE.md](APPLE.md): modern authentication and protected control/input, phone-shaped virtual-display feasibility, independently verified vendor codecs, then High Performance media/audio and interoperability hardening. Research type 36 and horizontal scroll early; incomplete evidence remains visible instead of blocking unrelated proven capabilities or being presented as support.
-
-**Gate 6 — eventual owned RDP engine.** Preserve the existing RDP architecture and test scope, following the Apple expansion. This is an intended later protocol, not a forbidden feature. Hosting requires its own scope and release matrix. Do not estimate RDP or full hosting as a small extension to a VNC viewer.
-
-Before declaring a stable API, prove that a consumer can build a native app without understanding wire formats, reproducing retry/authentication policy, or decoding protocol rectangles itself.

@@ -126,11 +126,15 @@ Text typing is separately specified in [TEXT_INPUT.md](TEXT_INPUT.md). Maintain 
 
 ## Delivery within the Apple expansion
 
-1. **Apple control foundation:** authentication 33, type-30 compatibility, record transitions, metadata, protected input and a tested framebuffer path. Investigate and validate 36 alongside this work; publish its status independently.
-2. **Remote display experience:** actual/requested geometry contracts, virtual-display mode selection, portrait/HiDPI feasibility, resize reconciliation and session-lifetime behavior. This directly tests the phone-shaped desktop bet without waiting for every media feature.
-3. **Vendor framebuffer codecs:** 1000–1002 and 1011 only as independent decoding evidence and tests permit; do not block useful ordinary framebuffer behavior on incomplete codecs.
-4. **High Performance media:** verified offer/answer, UDP protection, exact decoder profiles, audio, loss recovery, resize/re-offer and tested fallback across requested client platforms.
-5. **Compatibility hardening:** type-30-absent hosts, type 36, protected horizontal input where proven, OS upgrades, trust changes and privacy/lifecycle behavior. Start research early; gates represent evidence maturity rather than a ban on parallel progress within the implementation project.
-6. **Owned RDP implementation:** retain the existing later protocol plan and build on the shared lifecycle, input, display and media boundaries.
+Start this work as soon as Afar has a usable Rust framebuffer path and a Mac host to try. Pick the smallest increment that unlocks the next Mac experience.
+
+| Afar experience | Rust work and evidence for that increment |
+| --- | --- |
+| Sign in to one named Mac configuration and use its desktop. | Target one offered method, initially type 33, with the trust checks, record protection, framebuffer and input that host requires. Show live pixels and a working click in Afar, and handle a rejected identity or login. Retain the existing type 30 app path during migration. |
+| Fit the remote Mac desktop to the iPhone. | Request one virtual display mode on an eligible host. Present the host-confirmed dimensions, verify a tap lands on its target, and handle a clamped or rejected request. If the host requires media for this mode, test the smallest working video path first. |
+| Connect to another Mac configuration or use a missing control. | For a host requiring type 36, verify its distinct login path through to a live desktop. For a host needing a vendor encoding, add that decoder and verify its displayed pixels. For horizontal scrolling, demonstrate the gesture in a real remote horizontal view. Each is a separate increment driven by the observed gap. |
+| Watch a live High Performance video session, then hear remote audio when enabled. | Deliver video for one supported host/client codec profile with bounded recovery and a visible outcome when UDP is blocked. Add audio in a separate increment with playback, mute and interruption handling. Expand profiles and platforms against actual clients. |
+
+Record each supported combination against the [Apple acceptance checks](VALIDATION.md#apple-extension-acceptance-gates). Carry the relevant checks into macOS beta testing as features land.
 
 Apple wire details remain Afar-owned Rust logic. The reference project declares AGPL-3.0-or-later, so it is currently research evidence, not a chosen dependency or permission to transplant code into a differently licensed Afar. Preserve provenance and compatible licensing for any selective adaptation. No code or protocol support has been implemented in this design exercise.

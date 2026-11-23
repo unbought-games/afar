@@ -2,6 +2,8 @@
 
 This is a proposed contract, not Rust API syntax. Names illustrate responsibilities and remain changeable. The agreed implementation boundary is: Afar owns remote-desktop behavior; established dependencies supply lower-level facilities.
 
+The contracts below describe the intended architecture. Introduce each part of the API when an Afar client uses it in the [product build order](README.md#what-order-to-build-this-in).
+
 ## 1. Architecture
 
 Expose a single `afar` entry point. Organize by responsibility internally; separate crates only where dependency isolation, bindings, or independent reuse justify it. A single library need not be a single file, crate, thread, or runtime.
@@ -47,7 +49,7 @@ Use a **sans-I/O core**: state machines consume bytes, commands, elapsed time, a
 
 Provide one supported asynchronous driver, provisionally Tokio, and an advanced externally driven interface. Do not make every application author assemble a networking stack. Bindings may use an explicitly owned background runtime; Rust applications may supply an existing runtime. Neither mode initializes process-global logging, signal handlers, or global cryptographic policy.
 
-Transport upgrades occur at protocol-defined byte boundaries. Preserve already-buffered bytes and transfer ownership to the new TLS/security layer exactly once; never let the previous parser read encrypted traffic. Support cancellation and partial writes during the transition. A reliable byte stream is enough for the first RFB scope, but the first major Apple extension already needs a protected control connection plus separately protected media datagrams. Model reliable streams and datagram/media channels as distinct capabilities now; later RDP can use these boundaries without dictating them.
+Transport upgrades occur at protocol-defined byte boundaries. Preserve already-buffered bytes and transfer ownership to the new TLS/security layer exactly once; never let the previous parser read encrypted traffic. Support cancellation and partial writes during the transition. A reliable byte stream is enough for the first RFB scope, but the first major Apple extension already needs a protected control connection plus separately protected media datagrams. Keep the reliable-stream boundary narrow. Introduce a distinct datagram capability with the first Afar media session that uses it.
 
 This division is supported by [IronRDP's architecture](https://github.com/Devolutions/IronRDP/blob/79e763a04dc9b22962559d33bdce074d08cf4c84/ARCHITECTURE.md) and [rustls's I/O separation](https://docs.rs/rustls/latest/rustls/). It is an architectural precedent, not a decision to wrap their remote-desktop engines.
 
@@ -100,7 +102,9 @@ Preserve protocol-specific settings in typed, versioned extension modules. A sma
 
 The initial target is an owned RFB client. RFB 3.3, 3.7 and 3.8 differ in handshake behavior; implement explicit version paths. Raw pixels are mandatory interoperability support. Do not treat a version banner as a trustworthy product identity. [RFB baseline](https://www.rfc-editor.org/rfc/rfc6143.html).
 
-| Area | First supported release target | Later, or only when a server requires it |
+The table groups compatibility targets for successive app increments. Each release claims the subset exercised by its clients.
+
+| Area | VNC capabilities to grow into | Further capabilities as clients need them |
 | --- | --- | --- |
 | Pixels | Raw, CopyRect, Tight, ZRLE; validated true-color formats and byte order | Other encodings justified by compatibility fixtures |
 | Desktop | Initial dimensions, DesktopSize, cursor shape/hotspot | ExtendedDesktopSize and client resize, multi-monitor topology |
@@ -110,7 +114,7 @@ The initial target is an owned RFB client. RFB 3.3, 3.7 and 3.8 differ in handsh
 | Transports | TCP and externally provided reliable streams; TLS where negotiated | Managed SSH, WebSocket adapters, proxies and gateways |
 | Efficiency/health | Correct incremental update scheduling, bounded decode queues, first-frame milestones, negotiated Fence echo and qualified request-response observations | Continuous updates and further adaptive tuning after interoperability work |
 
-The first release must have at least one usable authenticated, encrypted route. Target VeNCrypt 0.2 X509Vnc/X509Plain with certificate verification, X509None where policy permits no user authentication, and subtype Plain (256) within an explicitly approved protected outer route. Plain (256) supplies no TLS itself; it is distinct from X509Plain. Anonymous TLS remains explicitly unsupported by the primary rustls backend. [CONNECTION_DETAILS.md](CONNECTION_DETAILS.md) records the PiKVM and Pi OS source findings, TOFU verifier requirements and no-downgrade behavior.
+The first Rust-backed network session must have a usable authenticated, encrypted route. Target VeNCrypt 0.2 X509Vnc/X509Plain with certificate verification, X509None where policy permits no user authentication, and subtype Plain (256) within an explicitly approved protected outer route. Plain (256) supplies no TLS itself; it is distinct from X509Plain. Anonymous TLS remains explicitly unsupported by the primary rustls backend. [CONNECTION_DETAILS.md](CONNECTION_DETAILS.md) records the PiKVM and Pi OS source findings, TOFU verifier requirements and no-downgrade behavior.
 
 RFB's extension ecosystem includes differing resize semantics, cursor forms, and authentication mechanisms. The [community protocol specification](https://github.com/rfbproto/rfbproto/blob/3e750973cfce804d2885e6c44127dc5727f1a211/rfbproto.rst) is the reference for these mechanisms. Implement and advertise only the exact combinations tested. Raw remains acceptable even when not explicitly requested. Unknown encodings with unknown framing require a structured disconnect, not speculative skipping.
 
@@ -120,7 +124,7 @@ Resizing must follow each negotiated extension's rules: a layout-only change dif
 
 **Extension order: Apple Screen Sharing first; RDP later.** [APPLE.md](APPLE.md) defines the first expansion: an Apple-specific session layer around RFB, independently selected authentication, record protection, vendor encodings, virtual-display negotiation, protected input and optional HEVC/AAC media over UDP. This is cross-platform client protocol logic, not code restricted to a macOS build. A Windows or Linux Afar viewer should also be able to use the Apple profile when its local codec capabilities allow it.
 
-The generic API must already express requested versus actual logical/backing display geometry, independent control/media health, codec capabilities, presentation timestamps and generation changes. Implementing those extension points does not require implementing all Apple wire features in the VNC baseline.
+Keep initial framebuffer dimensions and connection state extensible. Add requested versus actual logical/backing geometry with remote display selection. Add independent control/media health, codec capabilities and presentation timestamps when a client presents timed media. Track generation changes wherever stale frames or input can reach the app.
 
 RDP remains an eventual target after the Apple extension. Validate the abstraction with multi-stage TLS/CredSSP authentication, server redirection, independent virtual channels, monitor changes, and session reconnection. Own that engine too; study IronRDP and FreeRDP rather than making their public APIs Afar's contract. RDP support is a substantial separate project, not an extra encoding toggle.
 
