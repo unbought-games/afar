@@ -14,6 +14,7 @@ use tokio::{
     time,
 };
 
+const PIXEL_PROBE: [u8; 10] = [3, 0, 0, 0, 0, 0, 0, 1, 0, 1];
 const MAX_PIXELS: usize = 8_847_360; // Includes 4096 × 2160.
 struct Desktop {
     width: u16,
@@ -100,13 +101,17 @@ async fn initialize(stream: &mut BufReader<TcpStream>) -> io::Result<Desktop> {
             0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0,
         ])
         .await?;
+    set_encodings(stream.get_mut()).await?;
+    desktop.request(stream.get_mut(), false).await?;
+    Ok(desktop)
+}
+
+async fn set_encodings(writer: &mut (impl AsyncWrite + Unpin)) -> io::Result<()> {
     let mut encodings = vec![2, 0, 0, 3];
     for encoding in [0i32, -223, -224] {
         encodings.extend(encoding.to_be_bytes());
     }
-    stream.get_mut().write_all(&encodings).await?;
-    desktop.request(stream.get_mut(), false).await?;
-    Ok(desktop)
+    writer.write_all(&encodings).await
 }
 
 async fn skip_string(stream: &mut (impl AsyncRead + Unpin), max: usize) -> io::Result<()> {
@@ -302,19 +307,34 @@ async fn monitored_update<T>(
     // Incremental requests may stay unanswered forever on a static desktop.
     // A non-incremental request for one pixel requires fresh framebuffer data.
     let probe = async {
-        writer
-            .lock()
-            .await
-            .write_all(&[3, 0, 0, 0, 0, 0, 0, 1, 0, 1])
-            .await?;
+        writer.lock().await.write_all(&PIXEL_PROBE).await?;
         response.await
     };
     tokio::pin!(probe);
-    if let Some(result) = until_idle(probe.as_mut(), activity, Duration::from_secs(3)).await {
+    if let Some(result) = until_idle(probe.as_mut(), activity, Duration::from_secs(1)).await {
+        return result;
+    }
+    // On macOS 26.3.1 screensharingd keeps reading the socket while its
+    // framebuffer worker waits for display wake. SetEncodings declares viewer
+    // activity on that host. Repeat the negotiated list once, then request a
+    // pixel; only an actual framebuffer reply restores the live state.
+    let wake = async {
+        let mut output = writer.lock().await;
+        set_encodings(&mut *output).await?;
+        output.write_all(&PIXEL_PROBE).await
+    };
+    let recovery = async {
+        let ((), result) = tokio::try_join!(wake, probe)?;
+        Ok(result)
+    };
+    tokio::pin!(recovery);
+    // Give an ordinary display wake the rest of the original three-second
+    // probe grace period before pausing input or showing a connection warning.
+    if let Some(result) = until_idle(recovery.as_mut(), activity, Duration::from_secs(2)).await {
         return result;
     }
     shared.checking();
-    let result = until_idle(probe.as_mut(), activity, Duration::from_secs(15))
+    let result = until_idle(recovery.as_mut(), activity, Duration::from_secs(15))
         .await
         .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "The Mac stopped responding."))?;
     if result.is_ok() {
@@ -462,13 +482,25 @@ mod tests {
             assert_eq!(probe, [3, 0, 0, 0, 0, 0, 0, 1, 0, 1]);
             assert_eq!(session.status(), Status::Live);
             assert!(session.send_input(Input::Move(2, 3)));
-            time::sleep(Duration::from_secs(4)).await;
+            let mut encodings = [0; 16];
+            peer.read_exact(&mut encodings).await.unwrap();
+            assert_eq!(
+                encodings,
+                [2, 0, 0, 3, 0, 0, 0, 0, 255, 255, 255, 33, 255, 255, 255, 32]
+            );
+            peer.read_exact(&mut probe).await.unwrap();
+            assert_eq!(probe, PIXEL_PROBE);
+            assert_eq!(session.status(), Status::Live);
+            time::sleep(Duration::from_secs(3)).await;
             assert_eq!(session.status(), Status::Checking);
             assert!(!session.send_input(Input::Move(3, 4)));
             assert!(session.shared.input.next().await == Input::Release);
             reply.send(()).unwrap();
         };
-        let (result, ()) = tokio::join!(check, host);
+        let (result, ()) =
+            time::timeout(Duration::from_secs(30), async { tokio::join!(check, host) })
+                .await
+                .expect("timed out waiting for the display wake exchange");
         result.unwrap();
         assert_eq!(session.status(), Status::Live);
         assert!(session.send_input(Input::Move(4, 5)));

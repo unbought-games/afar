@@ -6,6 +6,55 @@ The product target is a Mac desktop with a phone-sized remote display, including
 
 Afar’s Rust Watch Desktop mode negotiated type 30 with the tailnet Mac mini and displayed its console login screen on a physical iPhone Duo. Control Mac uses the same Rust session with RFB input. Connect still uses RoyalVNCKit. The simulator exercises Control Mac against a local X11 desktop with a type 30 login fixture. The [type 30 fixture](../../e2e/ard_server.py) also exercises incremental Raw updates. Its trackpad already sends ordinary horizontal and vertical VNC wheel events. This design covers the proposed Apple-specific authentication, display, media, and protected input paths. [Current app baseline](README.md#current-app-baseline)
 
+## Locked-console reliability on macOS 26.3.1(a)
+
+On November 23, 2026, a physical iPhone Duo connected over Tailscale to a Mac
+mini running build 25D771280a. Two host events produced similar symptoms.
+
+- Under disk pressure, the Mini's cache service requested a high-urgency purge.
+  In the same millisecond, `replayd` stopped its streams. ScreenCaptureKit
+  reported `systemStoppedStream` (−3821). Subsequent framebuffer probes reached
+  `screensharingd`, but its agent could no longer find the captured display.
+  The lock screen logged the user's Return and started authentication after the
+  capture had stopped. A framebuffer reply alone cannot establish that
+  the host's underlying capture is producing new images. [Apple’s stream error definition](https://developer.apple.com/documentation/screencapturekit/scstreamerror/code/systemstoppedstream)
+- A locked display also went to sleep about 30 seconds into an idle session.
+  The framebuffer worker logged `wait for display to wake up`. The control
+  reader continued receiving requests until the client closed the socket.
+  Once an ordinary one-pixel probe goes unanswered, Afar repeats the negotiated
+  `SetEncodings` on the same socket. This Mac logged it as viewer activity and
+  woke the display. Rust requires a framebuffer reply before enabling input.
+
+The physical control build before the wake change disconnected in the idle
+test. The wake change survived three display sleeps in a 135-second observation,
+and the lock-screen clock advanced on the iPhone. This wake behavior is a
+compatibility observation for this Mac build. In a subsequent run, another
+disk purge stopped capture. After the next display wake, the Mac agent detected
+the missing stream, started a new one, and received its first frame in under
+100 ms. The iPhone then showed the current lock-screen time on the original
+connection. A host which continues serving cached pixels can still appear live
+until fresh capture resumes. A 390-second physical run retained the socket
+through ten display wakes, including a capture restart following a disk purge.
+Clearing unused Docker build cache restored approximately
+30 GiB of free host disk space, up from 1.35 GiB. A fresh connection stayed
+live for a further 310 seconds. The Mini recorded no high-urgency capture purge
+or stream-stop error in that window. A scripted swipe on the iPhone then moved
+the Mac's actual pointer, independently sampled with Core Graphics on the host.
+
+Raw bandwidth is a separate constraint. On the fresh post-cleanup connection,
+the Mini's established port-5900 socket sent 1.49 GB in one measured minute
+at the lock screen (about 199 Mbit/s).
+
+The local stall fixture models both a display that requires a repeated
+`SetEncodings` and a host that remains silent through recovery. To repeat the
+hardware check, run `WatchDesktopTests/testIdleMacConsoleOverTailnet` against a
+physical-device destination with `TEST_RUNNER_VNC_IDLE_MAC_ADDRESS` and
+`TEST_RUNNER_VNC_IDLE_MAC_PEER` (numeric peer and port). The test uses the
+saved account only after verifying the peer. `TEST_RUNNER_VNC_IDLE_MAC_SECONDS`
+sets the observation window. Optionally set `TEST_RUNNER_VNC_IDLE_MAC_MOVE_POINTER=1`
+to send one pointer movement after that window for independent host-side
+verification. No console password is submitted.
+
 ## What the research establishes
 
 Apple documents High Performance screen sharing, virtual displays, and requirements for its own clients and hosts. This establishes that the product capabilities exist, not a public third-party wire contract or a guarantee that an arbitrary portrait mode will be accepted. [Apple screen-sharing options](https://support.apple.com/en-tm/guide/mac-help/mchl1883115d/mac), [Apple connection guide](https://support.apple.com/en-au/guide/mac-help/-mh14066/mac).

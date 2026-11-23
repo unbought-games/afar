@@ -133,6 +133,45 @@ final class WatchDesktopTests: XCTestCase {
         XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
     }
 
+    /// Opt-in test on an explicitly selected Mac using Afar's saved Screen Sharing
+    /// account. The idle observation never types or clicks at the remote console.
+    func testIdleMacConsoleOverTailnet() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["VNC_IDLE_MAC_ADDRESS"], let peer = env["VNC_IDLE_MAC_PEER"] else {
+            throw XCTSkip("Requires a selected Mac and its saved Screen Sharing account.")
+        }
+        let app = XCUIApplication()
+        app.launch()
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://\(address)")))
+        let control = app.buttons["review-control-mac"]
+        XCTAssertTrue(control.waitForExistence(timeout: 12))
+        control.tap()
+        let confirm = app.staticTexts["Confirm Mac"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 12))
+        guard app.staticTexts[peer].exists, app.buttons["Sign In"].isEnabled else {
+            XCTFail("Expected the selected tailnet peer and saved account")
+            return
+        }
+        app.buttons["Sign In"].tap()
+        let keyboard = app.buttons["Show Keyboard"]
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 35))
+        let lost = app.staticTexts["Connection lost"]
+        let interval = Double(env["VNC_IDLE_MAC_SECONDS"] ?? "") ?? 100
+        guard !lost.waitForExistence(timeout: interval) else {
+            XCTFail("Idle console disconnected")
+            return
+        }
+        let active = expectation(for: NSPredicate(format: "exists == true AND enabled == true"), evaluatedWith: keyboard)
+        wait(for: [active], timeout: 15)
+        if env["VNC_IDLE_MAC_MOVE_POINTER"] == "1" {
+            // Optional: sample the Mac's pointer externally before and after
+            // this gesture to verify host-side input after display recovery.
+            app.descendants(matching: .any)["Remote desktop"].swipeRight()
+        }
+        app.buttons["Hotkeys"].tap()
+        app.buttons["Disconnect"].tap()
+    }
+
     private func signIn(_ app: XCUIApplication, env: [String: String]) throws {
         let user = app.textFields["Mac username"]
         let name = try XCTUnwrap(env["VNC_E2E_ARD_USERNAME"])

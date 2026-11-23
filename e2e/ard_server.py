@@ -113,7 +113,8 @@ def share_x11(client, port):
 
 def serve_desktop(connection, stall):
     """The watch profile requests BGRX Raw. Render red, then change the right half to green."""
-    sent_first = sent_change = delayed_probe = False
+    sent_first = sent_change = False
+    wake_requested = wake_replied = False
     while True:
         message = read(connection, 1)[0]
         if message == 0:  # SetPixelFormat
@@ -122,14 +123,18 @@ def serve_desktop(connection, stall):
             read(connection, 1)
             count = struct.unpack(">H", read(connection, 2))[0]
             read(connection, count * 4)
+            if sent_first:
+                wake_requested = True
         elif message == 3:  # FramebufferUpdateRequest
             incremental, x, y, w, h = struct.unpack(">BHHHH", read(connection, 9))
             if not incremental and sent_first and (x, y, w, h) == (0, 0, 1, 1):
-                if stall and delayed_probe:
-                    continue  # Keep TCP open and accept writes, but never reply again.
                 if stall:
-                    time.sleep(7)
-                    delayed_probe = True
+                    # A sleeping Mac processes control messages but withholds
+                    # pixels until a new SetEncodings declares viewer activity.
+                    if not wake_requested or wake_replied:
+                        continue
+                    time.sleep(4)  # Give the simulator time to observe the paused state.
+                    wake_replied = True  # Then simulate a persistent outage.
                 header = struct.pack(">BBHHHHHi", 0, 0, 1, 0, 0, 1, 1, 0)
                 connection.sendall(header + bytes([0, 0, 255, 0]))
                 continue
@@ -168,7 +173,7 @@ def main():
     parser.add_argument("username")
     parser.add_argument("password")
     parser.add_argument("--x11-port", type=int)
-    parser.add_argument("--stall", action="store_true", help="Delay one probe, then stop replying")
+    parser.add_argument("--stall", action="store_true", help="Require a display wake, then stop replying")
     parser.add_argument("--bind", default="127.0.0.1")
     args = parser.parse_args()
     listener = socket.socket()
