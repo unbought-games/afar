@@ -1,7 +1,13 @@
 # Afar
 
-A minimal VNC client for iPhone, built for the iPhone Duo. SwiftUI on top of
-[RoyalVNCKit](https://github.com/royalapplications/royalvnc).
+A minimal VNC client for iPhone and iPad, designed for the iPhone Duo. SwiftUI on
+top of [RoyalVNCKit](https://github.com/royalapplications/royalvnc).
+
+## Design
+
+The [remote-desktop library design](docs/design/README.md) describes the planned
+Rust engine, starting with VNC, followed by deeper Apple Screen Sharing support
+and eventual RDP support.
 
 ## Build
 
@@ -38,6 +44,7 @@ the next key, and has a menu of common hotkeys and Disconnect.
 
 ## Test
 
-`e2e/test.sh` starts a real VNC server (Xvfb + x11vnc + xterm in Docker, on
-`localhost:5901`) and runs the unit and end-to-end suites on a booted simulator.
+`e2e/test.sh` starts an x11vnc server with Xvfb and xterm in Docker on
+`localhost:5901`, plus a simulated Apple Remote Desktop authentication server on
+`localhost:5902`. It runs the unit and end-to-end suites on a booted simulator.
 The end-to-end suite is skipped when run without it.
