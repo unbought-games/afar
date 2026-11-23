@@ -1,4 +1,4 @@
-//! Connection addresses shared by Afar clients. Parsing performs no I/O.
+//! Portable VNC endpoint parsing and Mac view-only sessions for Afar clients.
 use std::net::Ipv6Addr;
 use url::Host;
 
@@ -6,7 +6,7 @@ mod ffi;
 
 const MAX_ADDRESS_BYTES: usize = 4096;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
     pub host: String,
     pub port: u16,
@@ -178,3 +178,5 @@ mod tests {
         }
     }
 }
+
+pub mod watch;

@@ -4,6 +4,8 @@ services:
     env_file: test.env
     # The default bridge avoids allocating a per-project network.
     network_mode: bridge
+    # Discard X11 display locks and sockets when the fixture stops.
+    tmpfs: ["/tmp"]
     ports:
       - "127.0.0.1:5901:5900"
     healthcheck:

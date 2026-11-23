@@ -4,7 +4,7 @@ Decision updated November 22, 2026: prioritize deeper Mac support through Apple'
 
 The product target is a Mac desktop with a phone-sized remote display, including portrait and HiDPI modes as described by idea #41 in the local feature ranking. The Mac configures the remote display geometry.
 
-The Swift app currently uses RoyalVNCKit for legacy type 30 login and has simulator tests against a [type 30 stand-in](../../e2e/ard_server.py). Its trackpad already sends ordinary horizontal and vertical VNC wheel events. This design covers the proposed Apple-specific authentication, display, media, and protected input paths. [Current app baseline](README.md#current-app-baseline)
+Afar’s Rust Watch Desktop mode negotiated type 30 with the tailnet Mac mini and displayed its console login screen on a physical iPhone Duo. Interactive sessions use RoyalVNCKit. The [type 30 fixture](../../e2e/ard_server.py) also exercises incremental Raw updates. Its trackpad already sends ordinary horizontal and vertical VNC wheel events. This design covers the proposed Apple-specific authentication, display, media, and protected input paths. [Current app baseline](README.md#current-app-baseline)
 
 ## What the research establishes
 
@@ -137,4 +137,4 @@ Start this work as soon as Afar has a usable Rust framebuffer path and a Mac hos
 
 Record each supported combination against the [Apple acceptance checks](VALIDATION.md#apple-extension-acceptance-gates). Carry the relevant checks into macOS beta testing as features land.
 
-Apple wire details remain Afar-owned Rust logic. The reference project declares AGPL-3.0-or-later, so it is currently research evidence, not a chosen dependency or permission to transplant code into a differently licensed Afar. Preserve provenance and compatible licensing for any selective adaptation. No code or protocol support has been implemented in this design exercise.
+Apple wire details remain Afar-owned Rust logic. The reference project declares AGPL-3.0-or-later, so it is currently research evidence, not a chosen dependency or permission to transplant code into a differently licensed Afar. Preserve provenance and compatible licensing for any selective adaptation. The modern authentication, protected control, and media paths above remain design targets.

@@ -1,10 +1,12 @@
 import SwiftUI
 
+enum ConnectionMode { case control, watch }
+
 struct ConnectView: View {
     let failure: String?
     let reviewingLink: Bool
     let replacingSession: Bool
-    let onConnect: (Endpoint, Credentials) -> Void
+    let onConnect: (Endpoint, Credentials, ConnectionMode) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var host: String
@@ -13,7 +15,7 @@ struct ConnectView: View {
     @State private var passwordKey: CredentialKey?
 
     init(failure: String? = nil, destination: Endpoint? = nil, replacingSession: Bool = false,
-         onConnect: @escaping (Endpoint, Credentials) -> Void) {
+         onConnect: @escaping (Endpoint, Credentials, ConnectionMode) -> Void) {
         self.failure = failure
         reviewingLink = destination != nil
         self.replacingSession = replacingSession
@@ -38,6 +40,7 @@ struct ConnectView: View {
                         .keyboardType(.URL)
                         .textContentType(.URL)
                     TextField("Username", text: $username, prompt: Text("Username (Mac hosts)"))
+                        .accessibilityIdentifier(reviewingLink ? "review-username" : "username")
                         .textContentType(.username)
                     SecureField("Password", text: $password)
                         .accessibilityIdentifier(reviewingLink ? "review-password" : "password")
@@ -53,12 +56,17 @@ struct ConnectView: View {
                 .autocorrectionDisabled()
 
                 Section {
-                    Button(replacingSession ? "Disconnect and Connect" : "Connect", action: connect)
+                    Button(replacingSession ? "Disconnect and Connect" : "Connect") { connect(.control) }
                         .accessibilityIdentifier(reviewingLink ? "review-connect" : "connect")
                         .disabled(endpoint == nil)
+                    Button(replacingSession ? "Disconnect and Watch Desktop" : "Watch Desktop") { connect(.watch) }
+                        .accessibilityIdentifier(reviewingLink ? "review-watch-desktop" : "watch-desktop")
+                        .disabled(endpoint == nil)
+                } footer: {
+                    Text("Watch Desktop uses your Mac account and Tailscale for a view-only connection.")
                 }
             }
-            .onSubmit(connect)
+            .onSubmit { connect(.control) }
             .onChange(of: key, initial: true) {
                 password = key.savedPassword
                 passwordKey = key
@@ -91,11 +99,11 @@ struct ConnectView: View {
         }
     }
 
-    private func connect() {
+    private func connect(_ mode: ConnectionMode) {
         guard let endpoint = Endpoint(host) else { return }
         let key = CredentialKey(endpoint: endpoint, account: account)
         UserDefaults.standard.set(endpoint.address, forKey: "host")
         UserDefaults.standard.set(account, forKey: "username")
-        onConnect(endpoint, Credentials(username: account, password: key == passwordKey ? password : key.savedPassword))
+        onConnect(endpoint, Credentials(username: account, password: key == passwordKey ? password : key.savedPassword), mode)
     }
 }

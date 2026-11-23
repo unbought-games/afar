@@ -1,0 +1,316 @@
+//! View an existing Mac Screen Sharing console over a confirmed tailnet route.
+mod ard;
+mod desktop;
+mod ffi;
+mod route;
+
+use crate::Endpoint;
+use std::{
+    future::Future,
+    io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::{Notify, oneshot};
+use zeroize::Zeroizing;
+
+pub struct Credentials {
+    pub username: String,
+    pub password: Zeroizing<String>,
+}
+pub struct Frame {
+    pub width: u16,
+    pub height: u16,
+    pub pixels: Box<[u8]>,
+}
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Status {
+    Connecting,
+    ConfirmPeer(String),
+    Authenticating,
+    WaitingForScreen,
+    Live,
+    Closed(String),
+}
+struct State {
+    status: Status,
+    frame: Option<Frame>,
+}
+struct Shared {
+    state: Mutex<State>,
+    consumed: Notify,
+}
+impl Shared {
+    fn set(&self, status: Status) {
+        let mut s = self.state.lock().unwrap();
+        s.status = status;
+        s.frame = None;
+    }
+    fn publish(&self, frame: Frame) {
+        let mut s = self.state.lock().unwrap();
+        s.status = Status::Live;
+        s.frame = Some(frame);
+    }
+}
+
+async fn deadline<T>(f: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+    tokio::time::timeout(Duration::from_secs(30), f)
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Mac connection timed out."))?
+}
+
+pub struct WatchSession {
+    shared: Arc<Shared>,
+    login: Option<oneshot::Sender<Credentials>>,
+    cancel: Option<oneshot::Sender<()>>,
+}
+
+impl WatchSession {
+    pub fn start(endpoint: Endpoint) -> io::Result<Self> {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                status: Status::Connecting,
+                frame: None,
+            }),
+            consumed: Notify::new(),
+        });
+        let (login, answer) = oneshot::channel();
+        let (cancel, stop) = oneshot::channel();
+        let worker = shared.clone();
+        std::thread::Builder::new()
+            .name("afar-watch".into())
+            .spawn(move || {
+                let run = || -> io::Result<()> {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()?;
+                    runtime.block_on(async {
+                        tokio::select! {
+                            biased;
+                            _ = stop => Ok(()),
+                            result = run_session(endpoint, answer, worker.clone()) => result,
+                        }
+                    })
+                };
+                let reason = run().err().map(|e| e.to_string()).unwrap_or_default();
+                worker.set(Status::Closed(reason));
+            })?;
+        Ok(Self {
+            shared,
+            login: Some(login),
+            cancel: Some(cancel),
+        })
+    }
+
+    pub fn status(&self) -> Status {
+        self.shared.state.lock().unwrap().status.clone()
+    }
+    pub fn confirm(&mut self, credentials: Credentials) -> bool {
+        matches!(self.status(), Status::ConfirmPeer(_))
+            && self
+                .login
+                .take()
+                .is_some_and(|tx| tx.send(credentials).is_ok())
+    }
+    pub fn take_frame(&self) -> Option<Frame> {
+        let frame = self.shared.state.lock().unwrap().frame.take();
+        if frame.is_some() {
+            self.shared.consumed.notify_one();
+        }
+        frame
+    }
+    pub fn disconnect(&mut self) {
+        if let Some(tx) = self.cancel.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+impl Drop for WatchSession {
+    fn drop(&mut self) {
+        self.disconnect();
+    }
+}
+
+async fn run_session(
+    endpoint: Endpoint,
+    answer: oneshot::Receiver<Credentials>,
+    shared: Arc<Shared>,
+) -> io::Result<()> {
+    let mut socket = deadline(route::connect(&endpoint.host, endpoint.port)).await?;
+    socket.set_nodelay(true)?;
+    let peer = socket.peer_addr()?;
+    let key = deadline(ard::challenge(&mut socket)).await?;
+    shared.set(Status::ConfirmPeer(peer.to_string()));
+    let credentials = answer.await.map_err(|_| io::Error::other("Canceled."))?;
+    shared.set(Status::Authenticating);
+    deadline(ard::login(&mut socket, key, credentials)).await?;
+    shared.set(Status::WaitingForScreen);
+    desktop::watch(socket, shared).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+        time::Instant,
+    };
+
+    fn until(session: &WatchSession, predicate: impl Fn(&Status) -> bool) -> Status {
+        let limit = Instant::now() + Duration::from_secs(8);
+        loop {
+            let status = session.status();
+            if predicate(&status) {
+                return status;
+            }
+            assert!(
+                Instant::now() < limit,
+                "unexpected session state: {status:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn refuses_other_login_methods_without_sending_credentials() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peer = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            socket.write_all(b"RFB 003.008\n").unwrap();
+            let mut banner = [0; 12];
+            socket.read_exact(&mut banner).unwrap();
+            assert_eq!(&banner, b"RFB 003.008\n");
+            socket.write_all(&[2, 1, 2]).unwrap();
+            assert_eq!(socket.read(&mut [0; 1]).unwrap(), 0);
+        });
+        let s = WatchSession::start(Endpoint {
+            host: "127.0.0.1".into(),
+            port,
+        })
+        .unwrap();
+        let closed = until(&s, |s| matches!(s, Status::Closed(_)));
+        assert!(matches!(closed, Status::Closed(s) if s.contains("type 30")));
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn dropping_session_closes_a_stalled_handshake() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = WatchSession::start(Endpoint {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+        })
+        .unwrap();
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        socket.write_all(b"RFB").unwrap();
+        drop(s);
+        match socket.read(&mut [0; 1]) {
+            Ok(0) => {}
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+            other => panic!("expected connection to close: {other:?}"),
+        }
+    }
+
+    /// Opt-in, read-only compatibility check. Stops before submitting any login.
+    #[test]
+    #[ignore = "requires an explicitly selected Mac on the local tailnet"]
+    fn mac_offers_watch_login() {
+        let host = std::env::var("AFAR_WATCH_HOST").unwrap();
+        let session = WatchSession::start(Endpoint::parse(&host).unwrap()).unwrap();
+        let status = until(&session, |s| {
+            matches!(s, Status::ConfirmPeer(_) | Status::Closed(_))
+        });
+        assert!(matches!(status, Status::ConfirmPeer(_)), "{status:?}");
+    }
+}
+
+#[cfg(test)]
+mod fixture_tests {
+    use super::*;
+    use std::{env, thread, time::Instant};
+
+    fn wait<T>(mut poll: impl FnMut() -> Option<T>) -> T {
+        let limit = Instant::now() + Duration::from_secs(6);
+        loop {
+            if let Some(value) = poll() {
+                return value;
+            }
+            assert!(Instant::now() < limit, "timed out waiting for fixture");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn ordinary_lan_is_not_a_tailnet_route() {
+        let session = WatchSession::start(Endpoint::parse("192.0.2.1").unwrap()).unwrap();
+        wait(|| match session.status() {
+            Status::Closed(s) => {
+                assert!(s.contains("Tailscale"));
+                Some(())
+            }
+            _ => None,
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the local e2e/ard_server.py fixture"]
+    fn login_first_frame_incremental_frame_and_disconnect() {
+        let endpoint = Endpoint::parse("127.0.0.1:5902").unwrap();
+        for accepted in [false, true] {
+            let mut session = WatchSession::start(endpoint.clone()).unwrap();
+            wait(|| matches!(session.status(), Status::ConfirmPeer(_)).then_some(()));
+            let password = if accepted {
+                env::var("ARD_PASSWORD").unwrap()
+            } else {
+                "wrong".into()
+            };
+            assert!(session.confirm(Credentials {
+                username: env::var("ARD_USERNAME").unwrap(),
+                password: Zeroizing::new(password)
+            }));
+            if !accepted {
+                wait(|| match session.status() {
+                    Status::Closed(s) => {
+                        assert!(s.contains("rejected"));
+                        Some(())
+                    }
+                    _ => None,
+                });
+                continue;
+            }
+            let first = wait(|| session.take_frame());
+            assert_eq!((first.width, first.height), (64, 64));
+            assert!(
+                first
+                    .pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| p == &[0, 0, 255, 0])
+            );
+            let next = wait(|| session.take_frame());
+            for row in next.pixels.as_chunks::<256>().0 {
+                assert_eq!(&row[..128], &first.pixels[..128]);
+                assert!(
+                    row[128..]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|p| p == &[0, 255, 0, 0])
+                );
+            }
+            session.disconnect();
+            wait(|| matches!(session.status(), Status::Closed(_)).then_some(()));
+        }
+    }
+}

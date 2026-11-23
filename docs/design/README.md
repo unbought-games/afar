@@ -2,16 +2,16 @@
 
 Afar will use one owned, portable Rust remote-desktop library. The first clients are the existing iPhone/iPad app and a native Mac viewer. The same library should serve other practical targets, including Windows, Linux/Raspberry Pi, Android and visionOS, as Afar brings a working client to each.
 
-The first implemented Rust feature is endpoint parsing. The session engine and later increments below are planned. The [existing app](../../README.md) targets iPhone and iPad on iOS 17 or later and uses SwiftUI, UIKit, and RoyalVNCKit, pinned at `090b96e` in [project.yml](../../project.yml).
+Rust implements endpoint parsing and a view-only Mac session over an explicitly confirmed tailnet route. The [existing app](../../README.md) targets iPhone and iPad on iOS 17 or later and uses SwiftUI, UIKit, and RoyalVNCKit, pinned at `090b96e` in [project.yml](../../project.yml).
 
 ## Current app baseline
 
 | Area | Current implementation |
 | --- | --- |
 | Connection | The connect form and iOS link handler share the Rust endpoint parser. Opening a link presents the destination for review. The detailed URI design also covers later options. [Endpoint.swift](../../App/Endpoint.swift), [connection design](CONNECTION_DETAILS.md#endpoint-parsing-for-fast-launch) |
-| Session and credentials | RoyalVNCKit handles VNC negotiation, including legacy Apple Remote Desktop login. The app stores successful login passwords in Keychain. Modern Apple authentication, protected input, virtual displays, and High Performance media are in the planned Apple extension. [VNCSession.swift](../../App/VNCSession.swift), [SavedPassword.swift](../../App/SavedPassword.swift), [Apple design](APPLE.md) |
+| Session and credentials | Rust handles the Watch Desktop connection, type 30 Mac login, and Raw screen updates. RoyalVNCKit handles interactive connections. The app stores successful login passwords in Keychain. Modern Apple authentication, protected input, virtual displays, and High Performance media are in the planned Apple extension. [VNCSession.swift](../../App/VNCSession.swift), [SavedPassword.swift](../../App/SavedPassword.swift), [Apple design](APPLE.md) |
 | Input and display | The app provides local zoom, trackpad gestures with two-axis wheel events, and ASCII-oriented software keyboard input. The proposed library adds shared Unicode and secret typing. [RemoteScreenView.swift](../../App/RemoteScreenView.swift), [text input design](TEXT_INPUT.md) |
-| Test coverage | The Swift app has fixtures for x11vnc and simulated Apple Remote Desktop type 30 login, plus UI tests for opening a link and reviewing the destination. The proposed library and real Mac compatibility have their own acceptance gates. [EndToEndTests.swift](../../Tests/EndToEndTests.swift), [validation plan](VALIDATION.md) |
+| Test coverage | The Swift app has fixtures for x11vnc and simulated Apple Remote Desktop type 30 login, plus UI tests for opening a link and reviewing the destination. The Rust viewer tests exercise login, cancel, and incremental screen pixels. [EndToEndTests.swift](../../Tests/EndToEndTests.swift), [validation plan](VALIDATION.md) |
 
 ## Architecture
 
@@ -28,7 +28,7 @@ Every Rust feature ships with an Afar experience that calls it. Start each incre
 | Order | What someone can try in Afar | Smallest Rust increment and proof |
 | --- | --- | --- |
 | 1 | Tap a `vnc://` link on iPhone, review the destination in the existing Connect form, and open the session. | Bind a Rust endpoint parser to Swift. Start with host and optional port, preserve existing typed addresses, and reject credentials or unsupported link options before saving or logging the address. The app owns URL registration and user confirmation. Connect to the existing x11vnc fixture through RoyalVNCKit and try a rejected link. |
-| 2 | Choose a view-only connection and watch a real desktop change on iPhone. Cancel, disconnect, or see why login failed. | Pick one server configuration, for example TigerVNC with a verified certificate and VNC password. Implement just its RFB handshake, that security method, Raw rectangles, incremental refresh and a bounded surface the app can render. Verify a visible remote change on device and refusal of an untrusted identity. Record the exact working profile. |
+| 2 | Choose a view-only connection and watch a real desktop change on iPhone. Cancel, disconnect, or see why login failed. | The selected profile is macOS Screen Sharing on the mini over Tailscale. Rust negotiates RFB 3.8 and type 30, exposes the actual peer for confirmation, and renders bounded Raw rectangles. Verify a visible remote change on device. [Watch Desktop](../../README.md#watch-a-mac-on-your-tailnet) |
 | 3 | Open the same live desktop in an Afar window on a Mac. | Reuse the Swift binding and Rust session from step 2. Add a small native window with Connect, status, display and Disconnect. Verify live updates and closing the window mid-connection. A working second client may need no new Rust API. |
 | 4 | Control that desktop from either client. | Start with a tap or mouse click that visibly activates a remote control. Then deliver basic key input by typing into a remote field. Map native gestures and keys in the apps, share wire events and pressed-state handling in Rust, and verify release on focus loss or disconnect. |
 | 5 | Open a Mac through Apple Screen Sharing, then try a Mac desktop sized for the phone. | Take one host/login profile through to a usable desktop. Once it works, try one portrait mode on eligible hardware and show the geometry the host granted. The [Apple increments](APPLE.md#delivery-within-the-apple-expansion) cover dependencies and evidence for each subsequent unlock. |

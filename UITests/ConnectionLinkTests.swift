@@ -46,6 +46,12 @@ final class ConnectionLinkTests: XCTestCase {
         app.terminate()
         try open("vnc://localhost:\(port)")
         waitForHost("localhost:\(port)")
+        // x11vnc uses only a password. A previous Mac test may have persisted an account.
+        let user = app.textFields["review-username"]
+        if let account = user.value as? String, !account.isEmpty, account != user.placeholderValue {
+            user.tap()
+            user.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: account.count))
+        }
         let password = app.secureTextFields["review-password"]
         if [nil, "", "Password"].contains(password.value as? String) {
             password.tap()
@@ -55,6 +61,7 @@ final class ConnectionLinkTests: XCTestCase {
         let hotkeys = app.buttons["Hotkeys"]
         XCTAssertTrue(hotkeys.waitForExistence(timeout: 15))
         XCTAssertTrue(app.descendants(matching: .any)["Remote desktop"].waitForExistence(timeout: 10))
+        dismissFixturePasswordPrompt(in: app)
         let visibleControls = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: hotkeys)
         wait(for: [visibleControls], timeout: 5)
         let desktop = XCTAttachment(screenshot: app.screenshot())
@@ -76,9 +83,26 @@ final class ConnectionLinkTests: XCTestCase {
         }
         app.buttons["review-connect"].tap()
         XCTAssertTrue(hotkeys.waitForExistence(timeout: 15))
+        dismissFixturePasswordPrompt(in: app)
         hotkeys.tap()
         app.buttons["Disconnect"].tap()
         XCTAssertTrue(app.textFields["host"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.textFields["host"].value as? String, "127.0.0.1:\(port)")
+    }
+}
+
+
+@MainActor
+func dismissFixturePasswordPrompt(in app: XCUIApplication) {
+    // The system may present its password manager over the desktop after login.
+    let owners = [app, XCUIApplication(bundleIdentifier: "com.apple.springboard"),
+                  XCUIApplication(bundleIdentifier: "com.apple.SafariViewService")]
+    for owner in owners where owner.state != .notRunning {
+        let dismiss = owner.buttons["Not Now"]
+        if dismiss.exists && dismiss.isHittable {
+            dismiss.tap()
+            _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: dismiss)], timeout: 5)
+            return
+        }
     }
 }

@@ -1,0 +1,114 @@
+use super::*;
+use std::{
+    ffi::{CStr, c_char},
+    ptr,
+};
+
+// Swift owns one opaque handle and serializes every call on its main actor.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn afar_watch_start(host: *const c_char, port: u16) -> *mut WatchSession {
+    if host.is_null() || port == 0 {
+        return ptr::null_mut();
+    }
+    let Ok(host) = unsafe { CStr::from_ptr(host) }.to_str() else {
+        return ptr::null_mut();
+    };
+    WatchSession::start(Endpoint {
+        host: host.to_owned(),
+        port,
+    })
+    .map(|s| Box::into_raw(Box::new(s)))
+    .unwrap_or(ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn afar_watch_status(
+    handle: &WatchSession,
+    detail: *mut c_char,
+    capacity: usize,
+) -> i32 {
+    let (code, text) = match handle.status() {
+        Status::Connecting => (0, None),
+        Status::ConfirmPeer(s) => (1, Some(s)),
+        Status::Authenticating => (2, None),
+        Status::WaitingForScreen => (3, None),
+        Status::Live => (4, None),
+        Status::Closed(s) => (5, Some(s)),
+    };
+    if !detail.is_null() && capacity > 0 {
+        let text = text.as_deref().unwrap_or("").as_bytes();
+        let n = text.len().min(capacity - 1);
+        unsafe {
+            ptr::copy_nonoverlapping(text.as_ptr(), detail.cast(), n);
+            *detail.add(n) = 0;
+        }
+    }
+    code
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn afar_watch_confirm(
+    handle: &mut WatchSession,
+    username: *const c_char,
+    password: *const c_char,
+) -> bool {
+    if username.is_null() || password.is_null() {
+        return false;
+    }
+    let (Ok(user), Ok(pass)) = (
+        unsafe { CStr::from_ptr(username) }.to_str(),
+        unsafe { CStr::from_ptr(password) }.to_str(),
+    ) else {
+        return false;
+    };
+    handle.confirm(Credentials {
+        username: user.into(),
+        password: Zeroizing::new(pass.into()),
+    })
+}
+
+#[repr(C)]
+struct AfarFrame {
+    width: u16,
+    height: u16,
+    pixels: *mut u8,
+    length: usize,
+}
+#[unsafe(no_mangle)]
+extern "C" fn afar_watch_take_frame(handle: &WatchSession) -> AfarFrame {
+    match handle.take_frame() {
+        Some(f) => AfarFrame {
+            width: f.width,
+            height: f.height,
+            length: f.pixels.len(),
+            pixels: Box::into_raw(f.pixels).cast(),
+        },
+        None => AfarFrame {
+            width: 0,
+            height: 0,
+            length: 0,
+            pixels: ptr::null_mut(),
+        },
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn afar_watch_free_frame(frame: AfarFrame) {
+    if !frame.pixels.is_null() {
+        unsafe {
+            drop(Box::from_raw(ptr::slice_from_raw_parts_mut(
+                frame.pixels,
+                frame.length,
+            )));
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn afar_watch_free(handle: *mut WatchSession) {
+    if !handle.is_null() {
+        unsafe {
+            drop(Box::from_raw(handle));
+        }
+    }
+}

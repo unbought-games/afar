@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stand-in for macOS Screen Sharing login: Apple Remote Desktop auth (RFB security type 30).
 
-Accepts one username and password, then serves an empty 64x64 desktop.
+Accepts one username and password, then serves a 64x64 desktop with a deterministic live update.
 Usage: ard_server.py PORT USERNAME PASSWORD
 """
 import hashlib
@@ -74,8 +74,38 @@ def serve(connection, username, password):
         name = b"ard-server"
         pixel_format = struct.pack(">BBBBHHHBBB3x", 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
         connection.sendall(struct.pack(">HH", 64, 64) + pixel_format + struct.pack(">I", len(name)) + name)
-        while connection.recv(4096):
-            pass
+        serve_desktop(connection)
+
+
+def serve_desktop(connection):
+    """The watch profile requests BGRX Raw. Render red, then change the right half to green."""
+    sent_first = sent_change = False
+    while True:
+        message = read(connection, 1)[0]
+        if message == 0:  # SetPixelFormat
+            read(connection, 19)
+        elif message == 2:  # SetEncodings
+            read(connection, 1)
+            count = struct.unpack(">H", read(connection, 2))[0]
+            read(connection, count * 4)
+        elif message == 3:  # FramebufferUpdateRequest
+            incremental = read(connection, 9)[0]
+            if not incremental:
+                x, width, pixel = 0, 64, bytes([0, 0, 255, 0])
+                sent_first = True
+            elif sent_first and not sent_change:
+                x, width, pixel = 32, 32, bytes([0, 255, 0, 0])
+                sent_change = True
+            else:
+                continue  # A static desktop leaves the incremental request pending.
+            header = struct.pack(">BBHHHHHi", 0, 0, 1, x, 0, width, 64, 0)
+            connection.sendall(header + pixel * (width * 64))
+        else:
+            # Other encodings/input are exercised by x11vnc. Legacy login tests
+            # only need this peer to keep the session open until disconnect.
+            while connection.recv(4096):
+                pass
+            return
 
 
 def handle(connection, username, password):

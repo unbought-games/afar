@@ -2,13 +2,28 @@
 
 A minimal VNC client for iPhone and iPad, designed for the iPhone Duo. SwiftUI on
 top of [RoyalVNCKit](https://github.com/royalapplications/royalvnc), with a shared
-[Rust library](rust/afar/src/lib.rs) for connection addresses.
+[Rust library](rust/afar/src/lib.rs) for connection addresses and view-only Mac sessions.
 
 Tap a link such as `vnc://mini.local:5901` to review the host in Afar, then tap
 **Connect**. During a session, canceling the review returns to your desktop.
 You can also enter the address directly. The default port is 5900. Enter
 credentials in the login fields. Links with credentials, paths, queries or
 fragments are rejected (a single trailing slash is accepted).
+
+## Watch a Mac on your tailnet
+
+Enable Screen Sharing on the Mac and connect both devices to Tailscale. Enter the
+Mac’s MagicDNS name or tailnet IP in Afar and tap **Watch Desktop**. At **Confirm
+Mac**, compare the peer address with that Mac’s address in Tailscale, then use a
+Mac account allowed to share the screen. The viewer displays the existing
+desktop and has a Disconnect button. **Connect** opens the interactive
+RoyalVNCKit client.
+
+The Rust viewer uses a TCP socket bound to an Apple VPN tunnel with tailnet
+addresses. The account login uses Apple security type 30 with the 1024-bit group
+observed on the mini. Type 30 encrypts the login credentials. Tailscale protects the screen traffic. The user confirms the VPN and peer identity. Rust requests Raw
+32-bit pixels, applies incremental rectangles and supports desktop size changes
+up to 8,847,360 pixels. Unsupported configurations surface a connection error.
 
 ## Design
 
@@ -57,7 +72,7 @@ the next key, and has a menu of common hotkeys and Disconnect.
 
 ## Test
 
-Run the portable parser tests with `cargo test --locked --manifest-path rust/afar/Cargo.toml`.
+Run the Rust unit tests with `cargo test --locked --manifest-path rust/afar/Cargo.toml`.
 
 `e2e/test.sh` starts an x11vnc server with Xvfb and xterm in Docker on
 `localhost:5901`, plus a simulated Apple Remote Desktop authentication server on

@@ -29,6 +29,11 @@ targets:
           - $(SRCROOT)/rust/afar/Cargo.lock
           - $(SRCROOT)/rust/afar/src/lib.rs
           - $(SRCROOT)/rust/afar/src/ffi.rs
+          - $(SRCROOT)/rust/afar/src/watch/ard.rs
+          - $(SRCROOT)/rust/afar/src/watch/desktop.rs
+          - $(SRCROOT)/rust/afar/src/watch/ffi.rs
+          - $(SRCROOT)/rust/afar/src/watch/mod.rs
+          - $(SRCROOT)/rust/afar/src/watch/route.rs
         outputFiles:
           - $(BUILT_PRODUCTS_DIR)/libafar.a
     dependencies:

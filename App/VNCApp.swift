@@ -11,6 +11,8 @@ struct VNCApp: App {
 
 private struct RootView: View {
     @State private var session: VNCSession?
+    @State private var watch: WatchRequest?
+    @State private var watchError: String?
     @State private var launching = true
     @State private var incomingLink: IncomingLink?
 
@@ -20,9 +22,10 @@ private struct RootView: View {
     }
 
     private var hasLiveAttempt: Bool {
+        if watch != nil { return true }
         switch session?.status {
-        case .connecting, .connected: true
-        default: false
+        case .connecting, .connected: return true
+        default: return false
         }
     }
 
@@ -44,11 +47,10 @@ private struct RootView: View {
         .sheet(item: $incomingLink) { link in
             switch link.destination {
             case .success(let endpoint):
-                ConnectView(destination: endpoint, replacingSession: hasLiveAttempt) { destination, credentials in
+                ConnectView(destination: endpoint, replacingSession: hasLiveAttempt) { destination, credentials, mode in
                     guard incomingLink?.id == link.id else { return }
                     incomingLink = nil
-                    if hasLiveAttempt { session?.disconnect() }
-                    connect(to: destination, with: credentials)
+                    connect(to: destination, with: credentials, mode: mode)
                 }
                 .id(link.id)
             case .failure(let error):
@@ -69,6 +71,19 @@ private struct RootView: View {
     }
 
     @ViewBuilder private var content: some View {
+        if let watch {
+            WatchDesktopView(request: watch) { reason in
+                guard self.watch?.id == watch.id else { return }
+                self.watch = nil
+                watchError = reason
+            }
+            .id(watch.id)
+        } else {
+            controlContent
+        }
+    }
+
+    @ViewBuilder private var controlContent: some View {
         switch session?.status {
         case .connected:
             if let session {
@@ -83,11 +98,19 @@ private struct RootView: View {
         case .disconnected(let reason):
             ConnectView(failure: reason, onConnect: connect)
         case nil:
-            ConnectView(failure: nil, onConnect: connect)
+            ConnectView(failure: watchError, onConnect: connect)
         }
     }
 
-    private func connect(to endpoint: Endpoint, with credentials: Credentials) {
-        session = VNCSession(endpoint: endpoint, credentials: credentials)
+    private func connect(to endpoint: Endpoint, with credentials: Credentials, mode: ConnectionMode) {
+        if hasLiveAttempt { session?.disconnect() }
+        session = nil
+        watch = nil
+        watchError = nil
+        switch mode {
+        case .control: session = VNCSession(endpoint: endpoint, credentials: credentials)
+        case .watch:
+            watch = WatchRequest(endpoint: endpoint, credentials: credentials)
+        }
     }
 }
