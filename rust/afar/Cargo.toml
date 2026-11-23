@@ -19,3 +19,6 @@ tokio = { version = "1", features = ["io-util", "net", "rt", "sync", "time", "ma
 [target.'cfg(target_vendor = "apple")'.dependencies]
 nix = { version = "0.31", features = ["net"] }
 socket2 = { version = "0.6", features = ["all"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

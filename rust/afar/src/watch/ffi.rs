@@ -45,6 +45,7 @@ unsafe extern "C" fn afar_watch_status(
         Status::Authenticating => (2, None),
         Status::WaitingForScreen => (3, None),
         Status::Live => (4, None),
+        Status::Checking => (6, None),
         Status::Closed(s) => (5, Some(s)),
     };
     if !detail.is_null() && capacity > 0 {

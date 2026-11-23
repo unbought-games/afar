@@ -32,6 +32,7 @@ pub enum Status {
     Authenticating,
     WaitingForScreen,
     Live,
+    Checking,
     Closed(String),
 }
 struct State {
@@ -50,6 +51,13 @@ impl Shared {
         s.status = status;
         s.frame = None;
     }
+    fn checking(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.status = Status::Checking;
+        // Discard pending input before releasing keys and buttons already sent.
+        self.input.push(Input::Release);
+    }
+
     fn publish(&self, frame: Frame) {
         let mut s = self.state.lock().unwrap();
         s.status = Status::Live;
@@ -132,7 +140,8 @@ impl WatchSession {
         frame
     }
     pub fn send_input(&self, input: Input) -> bool {
-        if self.cancel.is_none() || !self.shared.control || !matches!(self.status(), Status::Live) {
+        let state = self.shared.state.lock().unwrap();
+        if self.cancel.is_none() || !self.shared.control || state.status != Status::Live {
             return false;
         }
         if matches!(input, Input::Button {button, ..} if !(1..=3).contains(&button)) {

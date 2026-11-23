@@ -103,6 +103,36 @@ final class WatchDesktopTests: XCTestCase {
         XCTAssertTrue(app.textFields["host"].waitForExistence(timeout: 10))
     }
 
+    func testSilentMacPausesControlsRecoversAndThenDisconnects() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["VNC_E2E_STALL_PORT"] else { throw XCTSkip("Requires the stalled Mac fixture.") }
+        let app = XCUIApplication()
+        app.launch()
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://127.0.0.1:\(port)")))
+        let connect = app.buttons["review-control-mac"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 10))
+        connect.tap()
+        XCTAssertTrue(app.staticTexts["Confirm Mac"].waitForExistence(timeout: 10))
+        try signIn(app, env: env)
+        let keyboard = app.buttons["Show Keyboard"]
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
+        dismissFixturePasswordPrompt(in: app)
+        let waiting = app.staticTexts["Waiting for the Mac to respond."]
+        XCTAssertTrue(waiting.waitForExistence(timeout: 15))
+        XCTAssertFalse(keyboard.exists && keyboard.isEnabled)
+        let recovered = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: waiting)
+        wait(for: [recovered], timeout: 12)
+        XCTAssertTrue(keyboard.isEnabled)
+        XCTAssertTrue(waiting.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Connection lost"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["The Mac stopped responding."].exists)
+        XCTAssertFalse(keyboard.exists)
+        app.buttons["Reconnect"].tap()
+        XCTAssertTrue(app.staticTexts["Confirm Mac"].waitForExistence(timeout: 10))
+        try signIn(app, env: env)
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
+    }
+
     private func signIn(_ app: XCUIApplication, env: [String: String]) throws {
         let user = app.textFields["Mac username"]
         let name = try XCTUnwrap(env["VNC_E2E_ARD_USERNAME"])

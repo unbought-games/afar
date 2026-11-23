@@ -1,5 +1,6 @@
 import AfarCore
 import SwiftUI
+import OSLog
 
 struct WatchRequest: Identifiable {
     let id = UUID()
@@ -17,6 +18,9 @@ struct WatchDesktopView: View {
     @State private var status = AFAR_CONNECTING
     @State private var peer = ""
     @State private var controls: RustDesktopSession?
+    @State private var lostConnection: String?
+    @State private var attempt = UUID()
+    private static let log = Logger(subsystem: "com.ethanmick.vnc", category: "RustDesktop")
     @State private var frame: CGImage?
 
     init(request: WatchRequest, finish: @escaping (String?) -> Void) {
@@ -38,14 +42,43 @@ struct WatchDesktopView: View {
     }
 
     var body: some View {
-        Group {
-            if let controls {
-                SessionView(session: controls)
+        ZStack {
+            if let lostConnection {
+                VStack(spacing: 16) {
+                    Text("Connection lost").font(.title2.bold())
+                    Text(lostConnection).multilineTextAlignment(.center)
+                    Button("Reconnect") {
+                        password = SavedPassword.load(for: request.endpoint, username: account) ?? ""
+                        self.lostConnection = nil
+                        attempt = UUID()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button("Done") { finish(nil) }
+                }
+                .padding()
             } else {
-                connectionView
+                Group {
+                    if let controls {
+                        SessionView(session: controls)
+                    } else {
+                        connectionView
+                    }
+                }
+                .allowsHitTesting(status != AFAR_CHECKING)
+                .disabled(status == AFAR_CHECKING)
+                .accessibilityHidden(status == AFAR_CHECKING)
+                if status == AFAR_CHECKING {
+                    VStack(spacing: 12) {
+                        ProgressView("Checking connection…")
+                        Text("Waiting for the Mac to respond.").font(.footnote)
+                        Button("Disconnect") { finish(nil) }
+                    }
+                    .padding()
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
             }
         }
-        .task { await run() }
+        .task(id: attempt) { await run() }
     }
 
     private var connectionView: some View {
@@ -100,18 +133,42 @@ struct WatchDesktopView: View {
             finish("Couldn’t start the Rust viewer.")
             return
         }
+        controls?.detach()
+        controls = nil
+        frame = nil
+        status = AFAR_CONNECTING
         handle = session
         defer {
-            controls?.detach()
-            handle = nil
+            if handle == session {
+                controls?.detach()
+                controls = nil
+                frame = nil
+                handle = nil
+                status = AFAR_CONNECTING
+            }
             afar_watch_free(session)
         }
+        var receivedScreen = false
         var detail = [CChar](repeating: 0, count: 512)
         while !Task.isCancelled {
             let code = Int(afar_watch_status(session, &detail, detail.count))
-            if code != status { status = code }
+            if code != status {
+                switch code {
+                case AFAR_CHECKING: Self.log.notice("Desktop reply overdue; pausing input")
+                case AFAR_LIVE where receivedScreen: Self.log.notice("Desktop replies resumed")
+                case AFAR_LIVE: Self.log.info("Rust desktop is live")
+                case AFAR_CLOSED where receivedScreen: Self.log.notice("Live desktop connection ended")
+                default: break
+                }
+                status = code
+            }
             if code == AFAR_CLOSED {
-                finish(detail.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
+                let reason = detail.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+                if receivedScreen {
+                    lostConnection = reason.isEmpty ? "The screen sharing connection closed." : reason
+                } else {
+                    finish(reason)
+                }
                 return
             }
             if code == AFAR_CONFIRM_PEER {
@@ -125,7 +182,8 @@ struct WatchDesktopView: View {
                         finish("Couldn’t display the Mac’s screen.")
                         return
                     }
-                    if frame == nil && controls == nil {
+                    if !receivedScreen {
+                        receivedScreen = true
                         UserDefaults.standard.set(account, forKey: "username")
                         SavedPassword.save(password, for: request.endpoint, username: account)
                         password = ""

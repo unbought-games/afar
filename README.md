@@ -18,6 +18,9 @@ Mac**, compare the peer address with that Mac’s address in Tailscale, then use
 Mac account allowed to control the screen. Drag one finger to move the pointer,
 tap to click, and use the keyboard button to type into the focused remote field.
 You can enter the console password this way after the Screen Sharing login.
+If the desktop goes quiet, Afar asks the host for one pixel. A delayed reply
+shows **Checking connection** and pauses input. Controls resume when the host
+replies. If it stays silent, **Connection lost** offers a fresh connection.
 Open the hotkeys menu to disconnect. **Watch Desktop** opens a view-only Rust
 session. **Connect** opens the existing RoyalVNCKit client.
 

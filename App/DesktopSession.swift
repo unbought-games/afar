@@ -76,8 +76,11 @@ final class RustDesktopSession: DesktopSession {
     private var y: UInt16 { UInt16(clamping: Int(pointer.y.rounded())) }
 
     func movePointer(to point: CGPoint) {
-        pointer = point
-        submit { afar_desktop_move($0, x, y) }
+        let nextX = UInt16(clamping: Int(point.x.rounded()))
+        let nextY = UInt16(clamping: Int(point.y.rounded()))
+        if submit({ afar_desktop_move($0, nextX, nextY) }) {
+            pointer = point
+        }
     }
 
     func setButton(_ button: VNCMouseButton, isDown: Bool) {
@@ -131,11 +134,18 @@ final class RustDesktopSession: DesktopSession {
         finish(nil)
     }
 
-    private func submit(_ action: (OpaquePointer) -> Bool) {
-        guard let handle else { return }
+    @discardableResult
+    private func submit(_ action: (OpaquePointer) -> Bool) -> Bool {
+        guard let handle else { return false }
         if !action(handle) {
+            // The worker can pause or close between two UI polls. Its status
+            // owns the warning, recovery and disconnect reason in that case.
+            let state = afar_watch_status(handle, nil, 0)
+            guard state == AFAR_LIVE else { return false }
             detach()
             finish("Remote input stopped. Reconnect to continue.")
+            return false
         }
+        return true
     }
 }

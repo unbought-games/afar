@@ -12,6 +12,7 @@ import socket
 import struct
 import subprocess
 import threading
+import time
 
 # The 1024-bit group and generator a Mac sends.
 PRIME = int(
@@ -44,7 +45,7 @@ def c_string(data):
     return data.split(b"\0", 1)[0].decode()
 
 
-def serve(connection, username, password, x11_port=None):
+def serve(connection, username, password, x11_port=None, stall=False):
     with connection:
         connection.sendall(b"RFB 003.889\n")
         read(connection, 12)
@@ -78,7 +79,7 @@ def serve(connection, username, password, x11_port=None):
         name = b"ard-server"
         pixel_format = struct.pack(">BBBBHHHBBB3x", 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
         connection.sendall(struct.pack(">HH", 64, 64) + pixel_format + struct.pack(">I", len(name)) + name)
-        serve_desktop(connection)
+        serve_desktop(connection, stall)
 
 
 def share_x11(client, port):
@@ -110,9 +111,9 @@ def share_x11(client, port):
                 (backend if source is client else client).sendall(data)
 
 
-def serve_desktop(connection):
+def serve_desktop(connection, stall):
     """The watch profile requests BGRX Raw. Render red, then change the right half to green."""
-    sent_first = sent_change = False
+    sent_first = sent_change = delayed_probe = False
     while True:
         message = read(connection, 1)[0]
         if message == 0:  # SetPixelFormat
@@ -122,7 +123,16 @@ def serve_desktop(connection):
             count = struct.unpack(">H", read(connection, 2))[0]
             read(connection, count * 4)
         elif message == 3:  # FramebufferUpdateRequest
-            incremental = read(connection, 9)[0]
+            incremental, x, y, w, h = struct.unpack(">BHHHH", read(connection, 9))
+            if not incremental and sent_first and (x, y, w, h) == (0, 0, 1, 1):
+                if stall and delayed_probe:
+                    continue  # Keep TCP open and accept writes, but never reply again.
+                if stall:
+                    time.sleep(7)
+                    delayed_probe = True
+                header = struct.pack(">BBHHHHHi", 0, 0, 1, 0, 0, 1, 1, 0)
+                connection.sendall(header + bytes([0, 0, 255, 0]))
+                continue
             if not incremental:
                 x, width, pixel = 0, 64, bytes([0, 0, 255, 0])
                 sent_first = True
@@ -133,6 +143,10 @@ def serve_desktop(connection):
                 continue  # A static desktop leaves the incremental request pending.
             header = struct.pack(">BBHHHHHi", 0, 0, 1, x, 0, width, 64, 0)
             connection.sendall(header + pixel * (width * 64))
+        elif message == 4:  # KeyEvent
+            read(connection, 7)
+        elif message == 5:  # PointerEvent
+            read(connection, 5)
         else:
             # Other encodings/input are exercised by x11vnc. Legacy login tests
             # only need this peer to keep the session open until disconnect.
@@ -141,9 +155,9 @@ def serve_desktop(connection):
             return
 
 
-def handle(connection, username, password, x11_port):
+def handle(connection, username, password, x11_port, stall):
     try:
-        serve(connection, username, password, x11_port)
+        serve(connection, username, password, x11_port, stall)
     except (EOFError, OSError):
         pass
 
@@ -154,6 +168,7 @@ def main():
     parser.add_argument("username")
     parser.add_argument("password")
     parser.add_argument("--x11-port", type=int)
+    parser.add_argument("--stall", action="store_true", help="Delay one probe, then stop replying")
     parser.add_argument("--bind", default="127.0.0.1")
     args = parser.parse_args()
     listener = socket.socket()
@@ -162,7 +177,7 @@ def main():
     listener.listen()
     while True:
         connection, _ = listener.accept()
-        threading.Thread(target=handle, args=(connection, args.username, args.password, args.x11_port), daemon=True).start()
+        threading.Thread(target=handle, args=(connection, args.username, args.password, args.x11_port, args.stall), daemon=True).start()
 
 
 if __name__ == "__main__":

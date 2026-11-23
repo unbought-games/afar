@@ -1,7 +1,15 @@
 use super::{Frame, Input, Shared, deadline, input::Pressed};
-use std::{io, sync::Arc, time::Duration};
+use std::{
+    cell::Cell,
+    future::Future,
+    io,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf},
     net::TcpStream,
     time,
 };
@@ -46,10 +54,20 @@ impl Desktop {
         y: usize,
         w: usize,
         h: usize,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let stride = usize::from(self.width);
         if w == 0 || h == 0 || x + w > stride || y + h > usize::from(self.height) {
             return Err(io::Error::other("Invalid rectangle in Mac screen update."));
+        }
+        if w == 1 && h == 1 {
+            // Idle probes on a static desktop should not copy and redraw the entire screen.
+            let start = (y * stride + x) * 4;
+            let pixel = &mut self.pixels[start..start + 4];
+            let mut next = [0; 4];
+            stream.read_exact(&mut next).await?;
+            let changed = *pixel != next;
+            pixel.copy_from_slice(&next);
+            return Ok(changed);
         }
         if w == stride {
             stream
@@ -63,7 +81,7 @@ impl Desktop {
                     .await?;
             }
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -109,6 +127,7 @@ async fn skip_string(stream: &mut (impl AsyncRead + Unpin), max: usize) -> io::R
 async fn update(
     stream: &mut (impl AsyncRead + Unpin),
     desktop: &mut Desktop,
+    live: bool,
 ) -> io::Result<(bool, bool)> {
     stream.read_u8().await?;
     let count = usize::from(stream.read_u16().await?);
@@ -129,10 +148,10 @@ async fn update(
                 if work > 4 * MAX_PIXELS as u64 {
                     return Err(io::Error::other("Excessive screen update size."));
                 }
-                desktop
+                let damage = desktop
                     .raw(stream, x.into(), y.into(), w.into(), h.into())
                     .await?;
-                changed = true;
+                changed |= damage || !live || resized;
             }
             -224 => break, // LastRect
             -223 => {
@@ -183,6 +202,15 @@ pub(super) async fn watch(
         result = read_frames(stream, desktop, &shared, &writer, &geometry) => result,
         result = controls => result,
     }
+    .map_err(|err| match err.kind() {
+        io::ErrorKind::UnexpectedEof
+        | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::BrokenPipe => {
+            io::Error::new(err.kind(), "The screen sharing connection closed.")
+        }
+        _ => err,
+    })
 }
 
 async fn read_frames(
@@ -195,37 +223,126 @@ async fn read_frames(
     let first_frame_deadline = time::Instant::now() + Duration::from_secs(30);
     let mut live = false;
     loop {
-        let kind = if live {
-            stream.read_u8().await?
+        let activity = Cell::new(time::Instant::now());
+        let response = read_update(&mut stream, &mut desktop, live, &activity);
+        let (changed, resized) = if live {
+            monitored_update(response, shared, writer, &activity).await?
         } else {
-            time::timeout_at(first_frame_deadline, stream.read_u8())
+            time::timeout_at(first_frame_deadline, response)
                 .await
                 .map_err(|_| io::Error::other("Timed out waiting for the first screen."))??
         };
-        match kind {
+        geometry.set((desktop.width, desktop.height));
+        if changed {
+            shared.publish(Frame {
+                width: desktop.width,
+                height: desktop.height,
+                pixels: desktop.pixels.clone().into_boxed_slice(),
+            });
+            live = true;
+            // Bound presentation backpressure so a slow or suspended consumer
+            // cannot indefinitely prevent the socket from observing a close.
+            let _ = time::timeout(Duration::from_millis(250), shared.consumed.notified()).await;
+        }
+        time::sleep(Duration::from_millis(25)).await;
+        deadline(desktop.request(&mut *writer.lock().await, !resized)).await?;
+    }
+}
+
+// Only framebuffer bytes count as progress. A busy clipboard or Bell stream
+// cannot disguise a stalled screen; a large Raw frame can arrive progressively.
+struct FrameReader<'a, R> {
+    stream: &'a mut R,
+    activity: &'a Cell<time::Instant>,
+}
+impl<R: AsyncRead + Unpin> AsyncRead for FrameReader<'_, R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let result = Pin::new(&mut *self.stream).poll_read(cx, buf);
+        if buf.filled().len() > before {
+            self.activity.set(time::Instant::now());
+        }
+        result
+    }
+}
+
+async fn until_idle<F: Future>(
+    mut task: Pin<&mut F>,
+    activity: &Cell<time::Instant>,
+    limit: Duration,
+) -> Option<F::Output> {
+    let started = time::Instant::now();
+    loop {
+        let observed = activity.get();
+        if let Ok(result) = time::timeout_at(observed.max(started) + limit, task.as_mut()).await {
+            return Some(result);
+        }
+        if observed == activity.get() {
+            return None;
+        }
+    }
+}
+
+// Keep one parser future across all deadlines. Cancelling a partially read
+// rectangle or clipboard message would lose the byte position in the RFB stream.
+async fn monitored_update<T>(
+    response: impl Future<Output = io::Result<T>>,
+    shared: &Shared,
+    writer: &tokio::sync::Mutex<impl AsyncWrite + Unpin>,
+    activity: &Cell<time::Instant>,
+) -> io::Result<T> {
+    tokio::pin!(response);
+    if let Some(result) = until_idle(response.as_mut(), activity, Duration::from_secs(6)).await {
+        return result;
+    }
+    // Incremental requests may stay unanswered forever on a static desktop.
+    // A non-incremental request for one pixel requires fresh framebuffer data.
+    let probe = async {
+        writer
+            .lock()
+            .await
+            .write_all(&[3, 0, 0, 0, 0, 0, 0, 1, 0, 1])
+            .await?;
+        response.await
+    };
+    tokio::pin!(probe);
+    if let Some(result) = until_idle(probe.as_mut(), activity, Duration::from_secs(3)).await {
+        return result;
+    }
+    shared.checking();
+    let result = until_idle(probe.as_mut(), activity, Duration::from_secs(15))
+        .await
+        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "The Mac stopped responding."))?;
+    if result.is_ok() {
+        shared.state.lock().unwrap().status = super::Status::Live;
+    }
+    result
+}
+
+async fn read_update(
+    stream: &mut (impl AsyncRead + Unpin),
+    desktop: &mut Desktop,
+    live: bool,
+    activity: &Cell<time::Instant>,
+) -> io::Result<(bool, bool)> {
+    loop {
+        match stream.read_u8().await? {
             0 => {
-                let (changed, resized) = deadline(update(&mut stream, &mut desktop)).await?;
-                geometry.set((desktop.width, desktop.height));
-                if changed {
-                    shared.publish(Frame {
-                        width: desktop.width,
-                        height: desktop.height,
-                        pixels: desktop.pixels.clone().into_boxed_slice(),
-                    });
-                    live = true;
-                    // One outstanding snapshot. Wait for presentation to take it before requesting more.
-                    shared.consumed.notified().await;
-                }
-                time::sleep(Duration::from_millis(25)).await;
-                deadline(desktop.request(&mut *writer.lock().await, !resized)).await?;
+                activity.set(time::Instant::now());
+                return deadline(update(&mut FrameReader { stream, activity }, desktop, live))
+                    .await;
             }
             2 => {} // Bell
             3 => {
                 deadline(async {
                     stream.read_exact(&mut [0; 3]).await?;
-                    skip_string(&mut stream, 1024 * 1024).await
+                    skip_string(stream, 1024 * 1024).await
                 })
-                .await?
+                .await?;
             }
             _ => return Err(io::Error::other("Unsupported Mac screen message.")),
         }
@@ -302,6 +419,85 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    fn live_session() -> super::super::WatchSession {
+        use super::super::{State, Status, WatchSession, input::Queue};
+        let shared = Arc::new(Shared {
+            state: std::sync::Mutex::new(State {
+                status: Status::Live,
+                frame: None,
+            }),
+            input: Queue::default(),
+            consumed: tokio::sync::Notify::new(),
+            control: true,
+        });
+        WatchSession {
+            shared,
+            cancel: Some(tokio::sync::oneshot::channel().0),
+            login: None,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quiet_desktop_delayed_probe_pauses_input_until_same_session_replies() {
+        use super::super::Status;
+        let session = live_session();
+        let activity = Cell::new(time::Instant::now());
+        let (mut peer, socket) = tokio::io::duplex(128);
+        let writer = tokio::sync::Mutex::new(socket);
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let check = monitored_update(
+            async {
+                answer.await.unwrap();
+                Ok(())
+            },
+            &session.shared,
+            &writer,
+            &activity,
+        );
+        let host = async {
+            let mut probe = [0; 10];
+            peer.read_exact(&mut probe).await.unwrap();
+            assert_eq!(probe, [3, 0, 0, 0, 0, 0, 0, 1, 0, 1]);
+            assert_eq!(session.status(), Status::Live);
+            assert!(session.send_input(Input::Move(2, 3)));
+            time::sleep(Duration::from_secs(4)).await;
+            assert_eq!(session.status(), Status::Checking);
+            assert!(!session.send_input(Input::Move(3, 4)));
+            assert!(session.shared.input.next().await == Input::Release);
+            reply.send(()).unwrap();
+        };
+        let (result, ()) = tokio::join!(check, host);
+        result.unwrap();
+        assert_eq!(session.status(), Status::Live);
+        assert!(session.send_input(Input::Move(4, 5)));
+        assert!(session.shared.input.next().await == Input::Move(4, 5));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn progressing_raw_frame_does_not_trigger_liveness_probe() {
+        let session = live_session();
+        let activity = Cell::new(time::Instant::now());
+        let (mut peer, mut socket) = tokio::io::duplex(128);
+        let writer = tokio::sync::Mutex::new(Vec::new());
+        let mut desktop = Desktop::new(1, 1).unwrap();
+        let response = read_update(&mut socket, &mut desktop, true, &activity);
+        let host = async {
+            peer.write_all(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0])
+                .await
+                .unwrap();
+            for _ in 0..4 {
+                time::sleep(Duration::from_secs(4)).await;
+                peer.write_u8(1).await.unwrap();
+            }
+        };
+        let (result, ()) = tokio::join!(
+            monitored_update(response, &session.shared, &writer, &activity),
+            host
+        );
+        assert_eq!(result.unwrap(), (true, false));
+        assert!(writer.into_inner().is_empty());
     }
 
     #[tokio::test]

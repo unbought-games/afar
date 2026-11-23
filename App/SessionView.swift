@@ -13,7 +13,12 @@ struct SessionView: View {
             RemoteScreen(session: session, showsKeyboard: showsKeyboard)
         }
         .onChange(of: phase) { if phase != .active { session.releaseInput() } }
-        .onChange(of: enabled) { if !enabled { session.releaseInput() } }
+        .onChange(of: enabled) {
+            if !enabled {
+                showsKeyboard = false
+                session.releaseInput()
+            }
+        }
         .onDisappear { session.releaseInput() }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             KeyBar(session: session, showsKeyboard: $showsKeyboard)
