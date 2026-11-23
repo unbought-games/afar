@@ -4,3 +4,4 @@ DerivedData/
 .DS_Store
 xcuserdata/
 docs/vision/
+/rust/afar/target/

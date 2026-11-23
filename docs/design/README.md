@@ -2,16 +2,16 @@
 
 Afar will use one owned, portable Rust remote-desktop library. The first clients are the existing iPhone/iPad app and a native Mac viewer. The same library should serve other practical targets, including Windows, Linux/Raspberry Pi, Android and visionOS, as Afar brings a working client to each.
 
-The Rust library is a design proposal researched on November 22, 2026. The [existing app](../../README.md) targets iPhone and iPad on iOS 17 or later and uses SwiftUI, UIKit, and RoyalVNCKit, pinned at `090b96e` in [project.yml](../../project.yml).
+The first implemented Rust feature is endpoint parsing. The session engine and later increments below are planned. The [existing app](../../README.md) targets iPhone and iPad on iOS 17 or later and uses SwiftUI, UIKit, and RoyalVNCKit, pinned at `090b96e` in [project.yml](../../project.yml).
 
 ## Current app baseline
 
 | Area | Current implementation |
 | --- | --- |
-| Connection | The connect form accepts hosts, ports, and basic `vnc://` strings. The proposed URI contract and fast-launch integration build on that parser. [Endpoint.swift](../../App/Endpoint.swift), [connection design](CONNECTION_DETAILS.md#endpoint-parsing-for-fast-launch) |
+| Connection | The connect form and iOS link handler share the Rust endpoint parser. Opening a link presents the destination for review. The detailed URI design also covers later options. [Endpoint.swift](../../App/Endpoint.swift), [connection design](CONNECTION_DETAILS.md#endpoint-parsing-for-fast-launch) |
 | Session and credentials | RoyalVNCKit handles VNC negotiation, including legacy Apple Remote Desktop login. The app stores successful login passwords in Keychain. Modern Apple authentication, protected input, virtual displays, and High Performance media are in the planned Apple extension. [VNCSession.swift](../../App/VNCSession.swift), [SavedPassword.swift](../../App/SavedPassword.swift), [Apple design](APPLE.md) |
 | Input and display | The app provides local zoom, trackpad gestures with two-axis wheel events, and ASCII-oriented software keyboard input. The proposed library adds shared Unicode and secret typing. [RemoteScreenView.swift](../../App/RemoteScreenView.swift), [text input design](TEXT_INPUT.md) |
-| Test coverage | The Swift app has fixtures for x11vnc and simulated Apple Remote Desktop type 30 login. The proposed library and real Mac compatibility have their own acceptance gates. [EndToEndTests.swift](../../Tests/EndToEndTests.swift), [validation plan](VALIDATION.md) |
+| Test coverage | The Swift app has fixtures for x11vnc and simulated Apple Remote Desktop type 30 login, plus UI tests for opening a link and reviewing the destination. The proposed library and real Mac compatibility have their own acceptance gates. [EndToEndTests.swift](../../Tests/EndToEndTests.swift), [validation plan](VALIDATION.md) |
 
 ## Architecture
 

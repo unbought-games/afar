@@ -1,0 +1,4 @@
+module AfarCore {
+    header "afar.h"
+    export *
+}

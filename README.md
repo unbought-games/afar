@@ -1,7 +1,14 @@
 # Afar
 
 A minimal VNC client for iPhone and iPad, designed for the iPhone Duo. SwiftUI on
-top of [RoyalVNCKit](https://github.com/royalapplications/royalvnc).
+top of [RoyalVNCKit](https://github.com/royalapplications/royalvnc), with a shared
+[Rust library](rust/afar/src/lib.rs) for connection addresses.
+
+Tap a link such as `vnc://mini.local:5901` to review the host in Afar, then tap
+**Connect**. During a session, canceling the review returns to your desktop.
+You can also enter the address directly. The default port is 5900. Enter
+credentials in the login fields. Links with credentials, paths, queries or
+fragments are rejected (a single trailing slash is accepted).
 
 ## Design
 
@@ -12,12 +19,17 @@ library increment with a working app feature or a new connection.
 
 ## Build
 
-The Xcode project is generated from `project.yml`:
+Install a stable Rust toolchain with rustup. On an Apple silicon Mac, these
+commands install the iPhone and Simulator targets and generate the Xcode project.
 
 ```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 xcodegen generate
 open VNC.xcodeproj
 ```
+
+For an Intel simulator slice, also install `x86_64-apple-ios`. The Xcode build
+phase compiles and links Rust for the selected destination.
 
 The launch animation is a Metal shader, so Xcode needs its Metal Toolchain component:
 
@@ -45,7 +57,9 @@ the next key, and has a menu of common hotkeys and Disconnect.
 
 ## Test
 
+Run the portable parser tests with `cargo test --locked --manifest-path rust/afar/Cargo.toml`.
+
 `e2e/test.sh` starts an x11vnc server with Xvfb and xterm in Docker on
 `localhost:5901`, plus a simulated Apple Remote Desktop authentication server on
-`localhost:5902`. It runs the unit and end-to-end suites on a booted simulator.
-The end-to-end suite is skipped when run without it.
+`localhost:5902`. It runs the unit, session and URL-opening UI suites on a booted simulator.
+Running tests directly in Xcode skips the cases that require those servers.

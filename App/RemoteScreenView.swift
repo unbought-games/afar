@@ -96,6 +96,10 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
         if let frame = session.takeFrame() {
             imageLayer.contents = frame
+            if accessibilityLabel == nil {
+                accessibilityLabel = "Remote desktop"
+                isAccessibilityElement = true
+            }
         }
         imageLayer.frame = viewport.contentFrame
 
