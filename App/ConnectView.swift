@@ -1,115 +1,93 @@
 import SwiftUI
 
-enum ConnectionMode { case control, macControl, watch, highPerformance }
-
 struct ConnectView: View {
     let failure: String?
     let reviewingLink: Bool
     let replacingSession: Bool
-    let onConnect: (Endpoint, Credentials, ConnectionMode) -> Void
+    let onConnect: (Endpoint) -> Void
 
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dismiss) private var dismiss
     @State private var host: String
-    @State private var username: String
-    @State private var password = ""
-    @State private var passwordKey: CredentialKey?
+    @State private var edited = false
 
     init(failure: String? = nil, destination: Endpoint? = nil, replacingSession: Bool = false,
-         onConnect: @escaping (Endpoint, Credentials, ConnectionMode) -> Void) {
+         onConnect: @escaping (Endpoint) -> Void) {
         self.failure = failure
         reviewingLink = destination != nil
         self.replacingSession = replacingSession
         self.onConnect = onConnect
-        // Older versions persisted the raw field. Only restore a valid endpoint.
         let previous = UserDefaults.standard.string(forKey: "host").flatMap(Endpoint.init)
         _host = State(initialValue: (destination ?? previous)?.address ?? "")
-        _username = State(initialValue: UserDefaults.standard.string(forKey: "username") ?? "")
     }
-
-    private var account: String { username.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         let parsed = Endpoint.parse(host)
         let endpoint = try? parsed.get()
-        let key = CredentialKey(endpoint: endpoint, account: account)
-        return NavigationStack {
-            Form {
-                Section {
-                    TextField("Host", text: $host, prompt: Text("host or vnc://host:port"))
-                        .accessibilityIdentifier(reviewingLink ? "review-host" : "host")
-                        .keyboardType(.URL)
-                        .textContentType(.URL)
-                    TextField("Username", text: $username, prompt: Text("Username (Mac hosts)"))
-                        .accessibilityIdentifier(reviewingLink ? "review-username" : "username")
-                        .textContentType(.username)
-                    SecureField("Password", text: $password)
-                        .accessibilityIdentifier(reviewingLink ? "review-password" : "password")
-                        .textContentType(.password)
-                } footer: {
-                    if !host.isEmpty, case let .failure(error) = parsed {
-                        Text(error.message).foregroundStyle(.red)
-                    } else if let failure {
-                        Text(failure).foregroundStyle(.red)
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Image("\(AppIcon.current.rawValue)Preview")
+                            .resizable()
+                            .frame(width: 60, height: 60)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .accessibilityHidden(true)
+                            .padding(.bottom, 6)
+                        Text(reviewingLink ? "Open connection" : "Connect to a computer")
+                            .font(.largeTitle.bold())
+                            .accessibilityAddTraits(.isHeader)
+                        Text(replacingSession ? "Connecting will end your current session." :
+                                "Enter the address of a computer with screen sharing enabled.")
+                            .foregroundStyle(.secondary)
                     }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Computer address").font(.subheadline.weight(.semibold))
+                        TextField("Computer address", text: $host, prompt: Text("Hostname or IP address"))
+                            .accessibilityIdentifier(reviewingLink ? "review-host" : "host")
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .submitLabel(.go)
+                            .onSubmit { if let endpoint { onConnect(endpoint) } }
+                            .onChange(of: host) { edited = true }
+                            .padding(14)
+                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                        if !host.isEmpty, case let .failure(error) = parsed {
+                            Text(error.message).font(.footnote).foregroundStyle(.red)
+                        } else if let failure, !edited {
+                            Text(failure).font(.callout).foregroundStyle(.red)
+                        }
+                    }
+                    Button {
+                        if let endpoint { onConnect(endpoint) }
+                    } label: {
+                        Text("Connect").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .accessibilityIdentifier(reviewingLink ? "review-connect" : "connect")
+                    .disabled(endpoint == nil)
                 }
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-
-                Section {
-                    Button(replacingSession ? "Disconnect and Connect" : "Connect") { connect(.control) }
-                        .accessibilityIdentifier(reviewingLink ? "review-connect" : "connect")
-                        .disabled(endpoint == nil)
-                    Button(replacingSession ? "Disconnect and Control Desktop" : "Control Desktop") { connect(.macControl) }
-                        .accessibilityIdentifier(reviewingLink ? "review-control-mac" : "control-mac")
-                        .disabled(endpoint == nil)
-                    Button(replacingSession ? "Disconnect and Open High Performance" : "High Performance Mac") { connect(.highPerformance) }
-                        .accessibilityIdentifier(reviewingLink ? "review-high-performance" : "high-performance")
-                        .disabled(endpoint == nil)
-                    Button(replacingSession ? "Disconnect and Watch Desktop" : "Watch Desktop") { connect(.watch) }
-                        .accessibilityIdentifier(reviewingLink ? "review-watch-desktop" : "watch-desktop")
-                        .disabled(endpoint == nil)
-                } footer: {
-                    Text("Control Desktop and Watch Desktop support Mac account or VNC password login over Tailscale. Watch Desktop is view only.")
-                }
+                .frame(maxWidth: 440)
+                .padding(24)
+                .padding(.top, horizontalSizeClass == .regular && verticalSizeClass == .regular ? 64 : 0)
+                .frame(maxWidth: .infinity)
             }
-            .onSubmit { connect(.control) }
-            .onChange(of: key, initial: true) {
-                password = key.savedPassword
-                passwordKey = key
-            }
-            .navigationTitle(reviewingLink ? "Review Connection" : "Afar")
+            .navigationTitle("Afar")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if reviewingLink {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { dismiss() }
-                    }
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 } else {
                     ToolbarItem(placement: .topBarTrailing) {
-                        NavigationLink {
-                            SettingsView()
-                        } label: {
+                        NavigationLink { SettingsView() } label: {
                             Label("Settings", systemImage: "gearshape")
                         }
                     }
                 }
             }
         }
-    }
-
-    private struct CredentialKey: Equatable {
-        let endpoint: Endpoint?
-        let account: String
-
-        var savedPassword: String {
-            endpoint.flatMap { SavedPassword.load(for: $0, username: account) } ?? ""
-        }
-    }
-
-    private func connect(_ mode: ConnectionMode) {
-        guard let endpoint = Endpoint(host) else { return }
-        let key = CredentialKey(endpoint: endpoint, account: account)
-        UserDefaults.standard.set(endpoint.address, forKey: "host")
-        UserDefaults.standard.set(account, forKey: "username")
-        onConnect(endpoint, Credentials(username: account, password: key == passwordKey ? password : key.savedPassword), mode)
     }
 }

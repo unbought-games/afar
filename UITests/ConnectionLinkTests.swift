@@ -17,23 +17,18 @@ final class ConnectionLinkTests: XCTestCase {
     func testRejectedLinkAndRepeatedReview() throws {
         app.terminate()
         try open("vnc://user:synthetic@untrusted.invalid")
-        XCTAssertTrue(app.staticTexts["Invalid VNC Link"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Invalid Connection Link"].waitForExistence(timeout: 10))
         app.buttons["Done"].tap()
 
         try open("vnc://first.invalid:5901")
         let host = app.textFields["review-host"]
         waitForHost("first.invalid:5901")
-        let password = app.secureTextFields["review-password"]
-        password.tap()
-        password.typeText("private")
+        XCTAssertFalse(app.secureTextFields.firstMatch.exists)
         host.tap()
         host.typeText("0")
-        XCTAssertTrue([nil, "", "Password"].contains(password.value as? String))
-        password.tap()
-        password.typeText("private")
         try open("vnc://second.invalid:5902")
         waitForHost("second.invalid:5902")
-        XCTAssertTrue([nil, "", "Password"].contains(password.value as? String))
+        XCTAssertFalse(app.secureTextFields.firstMatch.exists)
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.textFields["host"].waitForExistence(timeout: 5))
         XCTAssertNotEqual(app.textFields["host"].value as? String, "second.invalid:5902")
@@ -46,18 +41,17 @@ final class ConnectionLinkTests: XCTestCase {
         app.terminate()
         try open("vnc://localhost:\(port)")
         waitForHost("localhost:\(port)")
-        // x11vnc uses only a password. A previous Mac test may have persisted an account.
-        let user = app.textFields["review-username"]
-        if let account = user.value as? String, !account.isEmpty, account != user.placeholderValue {
-            user.tap()
-            user.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: account.count))
+        func connect() {
+            app.buttons["review-connect"].tap()
+            let password = app.secureTextFields["Password"]
+            XCTAssertTrue(password.waitForExistence(timeout: 10))
+            if [nil, "", "Password"].contains(password.value as? String) {
+                password.tap()
+                password.typeText(secret)
+            }
+            app.buttons["Sign In"].tap()
         }
-        let password = app.secureTextFields["review-password"]
-        if [nil, "", "Password"].contains(password.value as? String) {
-            password.tap()
-            password.typeText(secret)
-        }
-        app.buttons["review-connect"].tap()
+        connect()
         let hotkeys = app.buttons["Hotkeys"]
         XCTAssertTrue(hotkeys.waitForExistence(timeout: 15))
         XCTAssertTrue(app.descendants(matching: .any)["Remote desktop"].waitForExistence(timeout: 10))
@@ -70,18 +64,14 @@ final class ConnectionLinkTests: XCTestCase {
         add(desktop)
         try open("vnc://other.invalid")
         XCTAssertTrue(app.buttons["review-connect"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.buttons["review-connect"].label, "Disconnect and Connect")
+        XCTAssertTrue(app.staticTexts["Connecting will end your current session."].exists)
         app.buttons["Cancel"].tap()
         XCTAssertTrue(hotkeys.waitForExistence(timeout: 5))
 
         // Switch to the same fixture using a distinct Keychain identity.
         try open("vnc://127.0.0.1:\(port)")
         waitForHost("127.0.0.1:\(port)")
-        if [nil, "", "Password"].contains(password.value as? String) {
-            password.tap()
-            password.typeText(secret)
-        }
-        app.buttons["review-connect"].tap()
+        connect()
         XCTAssertTrue(hotkeys.waitForExistence(timeout: 15))
         dismissFixturePasswordPrompt(in: app)
         hotkeys.tap()

@@ -1,12 +1,9 @@
 use super::{Input, LoginMethod, LoginPrompt, LoginResponse, Shared, Status, input::Pressed};
-use crate::{
-    Endpoint,
-    apple::{ApplePeer, VideoNal},
-};
+use crate::apple::{ApplePeer, VideoNal};
 use std::{io, sync::Arc};
 use tokio::sync::oneshot;
 pub(super) async fn run(
-    endpoint: Endpoint,
+    peer: ApplePeer,
     answer: oneshot::Receiver<LoginResponse>,
     shared: Arc<Shared>,
     mut stop: oneshot::Receiver<()>,
@@ -14,7 +11,7 @@ pub(super) async fn run(
     let mut media = tokio::select! {
         biased;
         _ = &mut stop => return Ok(()),
-        result = connect(endpoint, answer, &shared) => result?,
+        result = connect(peer, answer, &shared) => result?,
     };
 
     let mut pressed = Pressed::default();
@@ -45,11 +42,10 @@ pub(super) async fn run(
     }
 }
 async fn connect(
-    endpoint: Endpoint,
+    peer: ApplePeer,
     answer: oneshot::Receiver<LoginResponse>,
     shared: &Shared,
 ) -> io::Result<crate::apple::VideoSession> {
-    let peer = ApplePeer::connect(&endpoint).await?;
     let pin = peer.fingerprint();
     *shared.host_key.lock().unwrap() = Some(pin);
     shared.set(Status::ConfirmPeer(LoginPrompt {

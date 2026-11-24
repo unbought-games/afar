@@ -1,8 +1,7 @@
-import RoyalVNCKit
 import SwiftUI
 
 struct SessionView: View {
-    let session: any DesktopSession
+    let session: DesktopSession
     @Environment(\.scenePhase) private var phase
     @Environment(\.isEnabled) private var enabled
     @State private var showsKeyboard = false
@@ -27,13 +26,13 @@ struct SessionView: View {
 }
 
 private struct KeyBar: View {
-    let session: any DesktopSession
+    let session: DesktopSession
     @Binding var showsKeyboard: Bool
 
-    private static let keys: [(label: String, name: String, key: VNCKeyCode)] = [
+    private static let keys: [(label: String, name: String, key: KeySym)] = [
         ("esc", "Escape", .escape),
         ("⇥", "Tab", .tab),
-        ("↵", "Return", .return),
+        ("↵", "Return", .enter),
         ("←", "Left", .leftArrow),
         ("↓", "Down", .downArrow),
         ("↑", "Up", .upArrow),

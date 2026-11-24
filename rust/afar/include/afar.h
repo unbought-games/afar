@@ -19,6 +19,9 @@ void afar_free_host(char *host);
 typedef struct AfarWatch AfarWatch;
 enum { AFAR_CONNECTING, AFAR_CONFIRM_PEER, AFAR_AUTHENTICATING, AFAR_WAITING_FRAME, AFAR_LIVE, AFAR_CLOSED, AFAR_CHECKING };
 typedef struct { uint16_t width, height; uint8_t *pixels; size_t length; } AfarFrame;
+// Connect using the system network route and negotiate an interactive desktop.
+AfarWatch *afar_desktop_connect(const char *host, uint16_t port);
+bool afar_desktop_uses_video(const AfarWatch *);
 AfarWatch *afar_watch_start(const char *host, uint16_t port);
 int32_t afar_watch_status(const AfarWatch *, char *detail, size_t capacity);
 // AFAR_CONFIRM_PEER detail is the socket peer address. Query the pending

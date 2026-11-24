@@ -1,53 +1,16 @@
 import AfarCore
 import CoreGraphics
 import Observation
-import RoyalVNCKit
 
-/// The trackpad and toolbar can drive either session backend.
-@MainActor
-protocol DesktopSession: AnyObject {
-    var pointer: CGPoint { get }
-    var cursor: RemoteCursor? { get }
-    var framebufferSize: CGSize { get }
-    var heldModifiers: Set<Modifier> { get set }
-    func takeFrame() -> CGImage?
-    func movePointer(to point: CGPoint)
-    func setButton(_ button: VNCMouseButton, isDown: Bool)
-    func scroll(_ wheel: VNCMouseWheel, steps: Int)
-    func send(_ stroke: KeyStroke)
-    func type(_ text: String)
-    func releaseInput()
-    func disconnect()
-}
-
-extension DesktopSession {
-    func toggle(_ modifier: Modifier) {
-        heldModifiers.formSymmetricDifference([modifier])
-    }
-
-    func click(_ button: VNCMouseButton) {
-        setButton(button, isDown: true)
-        setButton(button, isDown: false)
-    }
-
-    func press(_ key: VNCKeyCode, modifiers: [Modifier] = []) {
-        let all = Modifier.allCases.filter { heldModifiers.contains($0) || modifiers.contains($0) }
-        heldModifiers = []
-        for stroke in Keys.strokes(for: key, modifiers: all) { send(stroke) }
-    }
-
-    func type(_ text: String) {
-        for key in Keys.keyCodes(forText: text) { press(key) }
-    }
-}
+enum MouseButton: UInt8 { case left = 1, right = 3 }
+enum ScrollDirection { case up, down, left, right }
 
 @MainActor
 @Observable
-final class RustDesktopSession: DesktopSession {
+final class DesktopSession {
     private(set) var pointer = CGPoint.zero
     private(set) var framebufferSize = CGSize.zero
     var heldModifiers: Set<Modifier> = []
-    var cursor: RemoteCursor? { nil }
     @ObservationIgnored private var frame: CGImage?
     @ObservationIgnored private var connection: RustDesktopConnection?
     private let finish: (String?) -> Void
@@ -83,40 +46,42 @@ final class RustDesktopSession: DesktopSession {
         }
     }
 
-    func setButton(_ button: VNCMouseButton, isDown: Bool) {
-        let number: UInt8
-        switch button {
-        case .left: number = 1
-        case .middle: number = 2
-        case .right: number = 3
-        @unknown default: return
-        }
-        submit { afar_desktop_button($0, x, y, number, isDown) }
+    func click(_ button: MouseButton) {
+        setButton(button, isDown: true)
+        setButton(button, isDown: false)
     }
 
-    func scroll(_ wheel: VNCMouseWheel, steps: Int) {
+    func setButton(_ button: MouseButton, isDown: Bool) {
+        submit { afar_desktop_button($0, x, y, button.rawValue, isDown) }
+    }
+
+    func scroll(_ wheel: ScrollDirection, steps: Int) {
         let direction: Int
         switch wheel {
         case .up: direction = AFAR_WHEEL_UP
         case .down: direction = AFAR_WHEEL_DOWN
         case .left: direction = AFAR_WHEEL_LEFT
         case .right: direction = AFAR_WHEEL_RIGHT
-        @unknown default: return
         }
         for _ in 0..<steps {
             submit { afar_desktop_scroll($0, x, y, UInt8(direction)) }
         }
     }
 
-    func send(_ stroke: KeyStroke) {
-        submit { afar_desktop_key($0, stroke.key.rawValue, stroke.isDown) }
+    func toggle(_ modifier: Modifier) {
+        heldModifiers.formSymmetricDifference([modifier])
+    }
+
+    func press(_ key: KeySym, modifiers: [Modifier] = []) {
+        let all = Modifier.allCases.filter { heldModifiers.contains($0) || modifiers.contains($0) }
+        heldModifiers = []
+        for stroke in Keys.strokes(for: key, modifiers: all) {
+            submit { afar_desktop_key($0, stroke.key.rawValue, stroke.isDown) }
+        }
     }
 
     func type(_ text: String) {
-        for scalar in text.unicodeScalars {
-            let keysym = afar_text_keysym(scalar.value)
-            if keysym != 0 { press(VNCKeyCode(keysym)) }
-        }
+        for key in Keys.keyCodes(forText: text) { press(key) }
     }
 
     func releaseInput() {

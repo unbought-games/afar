@@ -19,15 +19,21 @@ final class RustDesktopConnection: Identifiable {
     }
     private var handle: Handle?
 
-    private let decoder: HEVCDesktopDecoder?
+    private var decoder: HEVCDesktopDecoder?
+    #if os(iOS)
+    init?(endpoint: Endpoint) {
+        guard let pointer = afar_desktop_connect(endpoint.host, endpoint.port) else { return nil }
+        handle = Handle(pointer)
+    }
+    #else
     init?(endpoint: Endpoint, control: Bool, highPerformance: Bool = false) {
-        decoder = highPerformance ? HEVCDesktopDecoder() : nil
         let session = highPerformance
             ? afar_desktop_start_high_performance(endpoint.host, endpoint.port, control)
             : afar_desktop_start_with_auth(endpoint.host, endpoint.port, control, Int32(AFAR_AUTH_PREFER_APPLE_ALLOW_VNC_PASSWORD))
         guard let pointer = session else { return nil }
         handle = Handle(pointer)
     }
+    #endif
 
     func close() { handle = nil }
 
@@ -64,6 +70,7 @@ final class RustDesktopConnection: Identifiable {
             if previous != status {
                 let message = detail.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
                 if status == AFAR_CONFIRM_PEER {
+                    if afar_desktop_uses_video(pointer) { decoder = HEVCDesktopDecoder() }
                     let method: DesktopLoginMethod
                     switch Int(afar_desktop_login_method(pointer)) {
                     case AFAR_LOGIN_APPLE_ACCOUNT: method = .appleAccount

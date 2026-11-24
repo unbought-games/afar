@@ -4,11 +4,11 @@ Decision updated November 22, 2026: prioritize deeper Mac support through Apple'
 
 The product target is a Mac desktop with a phone-sized remote display, including portrait and HiDPI modes as described by idea #41 in the local feature ranking. The Mac configures the remote display geometry.
 
-Afar’s Rust Watch Desktop mode negotiated type 30 with the tailnet Mac mini and displayed its console login screen on a physical iPhone Duo. Control Desktop uses the same Rust session with RFB input. Connect still uses RoyalVNCKit. The simulator also exercises Control Desktop directly against a password-only X11 server. The [type 30 fixture](../../e2e/ard_server.py) also exercises incremental Raw updates. Its trackpad already sends ordinary horizontal and vertical VNC wheel events. This design covers the proposed Apple-specific authentication, display, media, and protected input paths. [Current app baseline](README.md#current-app-baseline)
+Afar’s iOS Connect action negotiates the desktop session in Rust. The simulator exercises screen sharing passwords against x11vnc, Apple account login and incremental updates against the [type 30 fixture](../../e2e/ard_server.py), and protected Apple video against the media fixture. [Current app baseline](README.md#current-app-baseline)
 
 ## First High Performance implementation
 
-The opt-in preview shares one Rust session across the iOS simulator, Mac and
+The implementation shares one Rust session across the iOS simulator, Mac and
 ARM64 Linux. The test peer exercises RSA-SRP (4096-bit SRP group, 2048-bit RSA host key), chained control records, AES-256 SRTP and both
 single-image and four-strip HEVC. The synthetic input test changes the remote
 pixels only after the server receives the protected pointer press.
@@ -31,7 +31,7 @@ The iOS simulator displayed the live desktop. Core Graphics on the Mini
 independently recorded the pointer moving during the viewer's swipes. The Mini
 reported 30 transmitted frames per second and about 20.6 Mbit/s in the sampled
 steady-state interval. A separate ARM64 Linux run decoded the same host with
-libavcodec. The [preview instructions](../../README.md#apple-high-performance-preview)
+libavcodec. The [High Performance instructions](../../README.md#apple-high-performance)
 describe the Docker networking setup and remaining device coverage.
 
 ## Locked-console reliability on macOS 26.3.1(a)
@@ -75,7 +75,7 @@ at the lock screen (about 199 Mbit/s).
 
 The local stall fixture models both a display that requires a repeated
 `SetEncodings` and a host that remains silent through recovery. To repeat the
-hardware check, run `WatchDesktopTests/testIdleMacConsoleOverTailnet` against a
+hardware check, run `DesktopConnectionTests/testIdleDesktop` against a
 physical-device destination with `TEST_RUNNER_VNC_IDLE_MAC_ADDRESS` and
 `TEST_RUNNER_VNC_IDLE_MAC_PEER` (numeric peer and port). The test uses the
 saved account only after verifying the peer. `TEST_RUNNER_VNC_IDLE_MAC_SECONDS`

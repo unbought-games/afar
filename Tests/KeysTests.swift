@@ -1,4 +1,3 @@
-import RoyalVNCKit
 import Testing
 @testable import VNC
 
@@ -17,11 +16,11 @@ struct KeysTests {
 
     @Test func textMapsToKeysyms() {
         #expect(Keys.keyCodes(forText: "aB1\n\t") == [
-            VNCKeyCode(0x61), VNCKeyCode(0x42), VNCKeyCode(0x31), .return, .tab,
+            KeySym(0x61), KeySym(0x42), KeySym(0x31), .enter, .tab,
         ])
     }
 
     @Test func nonASCIIUsesUnicodeScalars() {
-        #expect(Keys.keyCodes(forText: "é") == [VNCKeyCode(0xE9)])
+        #expect(Keys.keyCodes(forText: "é") == [KeySym(0xE9)])
     }
 }

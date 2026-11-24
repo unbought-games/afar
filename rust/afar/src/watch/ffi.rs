@@ -7,6 +7,16 @@ use zeroize::Zeroizing;
 
 // Swift owns one opaque handle and serializes every call on its main actor.
 #[unsafe(no_mangle)]
+unsafe extern "C" fn afar_desktop_connect(host: *const c_char, port: u16) -> *mut WatchSession {
+    unsafe { start(host, port, WatchSession::connect) }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn afar_desktop_uses_video(handle: &WatchSession) -> bool {
+    handle.shared.host_key.lock().unwrap().is_some()
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn afar_watch_start(host: *const c_char, port: u16) -> *mut WatchSession {
     unsafe { afar_desktop_start(host, port, false) }
 }

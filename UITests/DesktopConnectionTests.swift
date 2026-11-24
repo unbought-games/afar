@@ -1,7 +1,7 @@
 import XCTest
 
 @MainActor
-final class WatchDesktopTests: XCTestCase {
+final class DesktopConnectionTests: XCTestCase {
     func testHighPerformanceVideo() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let port = env["AFAR_MEDIA_FIXTURE_PORT"] else { throw XCTSkip("Requires the synthetic HEVC server.") }
@@ -9,10 +9,10 @@ final class WatchDesktopTests: XCTestCase {
         app.launch()
         app.terminate()
         XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://127.0.0.1:\(port)")))
-        let button = app.buttons["review-high-performance"]
+        let button = app.buttons["review-connect"]
         XCTAssertTrue(button.waitForExistence(timeout: 12))
         button.tap()
-        let user = app.textFields["Mac username"]
+        let user = app.textFields["Username"]
         XCTAssertTrue(user.waitForExistence(timeout: 12))
         try signIn(app, env: ["VNC_E2E_ARD_USERNAME": "afar", "VNC_E2E_ARD_PASSWORD": "fixture-only"])
         dismissFixturePasswordPrompt(in: app)
@@ -34,14 +34,14 @@ final class WatchDesktopTests: XCTestCase {
         app.launch()
         app.terminate()
         XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://\(host)")))
-        let button = app.buttons["review-high-performance"]
+        let button = app.buttons["review-connect"]
         XCTAssertTrue(button.waitForExistence(timeout: 12))
         button.tap()
-        guard app.staticTexts[peer + "\nSHA-256 " + pin].waitForExistence(timeout: 12) else {
+        guard app.staticTexts[peer].waitForExistence(timeout: 12), app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", pin)).firstMatch.exists else {
             XCTFail("Expected the selected peer and host fingerprint")
             return
         }
-        let user = app.textFields["Mac username"]
+        let user = app.textFields["Username"]
         if user.value as? String != username {
             user.tap()
             if let previous = user.value as? String, !previous.isEmpty, previous != user.placeholderValue {
@@ -67,7 +67,7 @@ final class WatchDesktopTests: XCTestCase {
             var secret = try XCTUnwrap(try handle.read(upToCount: 4096))
             defer { secret.resetBytes(in: secret.indices) }
             if secret.last == 10 { secret.removeLast() }
-            let field = app.secureTextFields["Mac password"]
+            let field = app.secureTextFields["Password"]
             field.tap()
             field.typeText(try XCTUnwrap(String(data: secret, encoding: .utf8)))
         }
@@ -92,19 +92,19 @@ final class WatchDesktopTests: XCTestCase {
         app.launch() // Install the current build before asking the system to open its URL.
         app.terminate()
         let host = env["VNC_WATCH_HOST"] ?? "127.0.0.1"
-        func openWatch() throws {
+        func openConnection() throws {
             XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://\(host):\(port)")))
-            let watch = app.buttons["review-watch-desktop"]
-            XCTAssertTrue(watch.waitForExistence(timeout: 10))
-            watch.tap()
-            XCTAssertTrue(app.staticTexts["Confirm Mac"].waitForExistence(timeout: 10))
+            let connect = app.buttons["review-connect"]
+            XCTAssertTrue(connect.waitForExistence(timeout: 10))
+            connect.tap()
+            XCTAssertTrue(app.navigationBars["Sign in"].waitForExistence(timeout: 10))
             XCTAssertTrue(app.staticTexts["\(host):\(port)"].exists)
         }
-        try openWatch()
+        try openConnection()
         app.buttons["Cancel"].tap()
-        try openWatch()
+        try openConnection()
         try signIn(app, env: env)
-        let surface = app.descendants(matching: .any)["watch-frame"]
+        let surface = app.descendants(matching: .any)["Remote desktop"]
         XCTAssertTrue(surface.waitForExistence(timeout: 15))
         // Sampling the actual presentation proves that the incremental subrectangle
         // landed at the right offset and preserved pixels from the initial frame.
@@ -120,16 +120,9 @@ final class WatchDesktopTests: XCTestCase {
         proof.lifetime = .keepAlways
         add(proof)
         XCTAssertTrue(showsIncrementalUpdate(screenshot.image))
-        let disconnect = app.buttons["Disconnect"]
-        let hostField = app.textFields["host"]
-        // A dismissing system sheet can consume the first tap during its animation.
-        for _ in 0..<2 where !hostField.exists {
-            let hittable = expectation(for: NSPredicate(format: "hittable == true"), evaluatedWith: disconnect)
-            await fulfillment(of: [hittable], timeout: 5)
-            disconnect.tap()
-            if hostField.waitForExistence(timeout: 2) { break }
-        }
-        XCTAssertTrue(hostField.exists)
+        app.buttons["Hotkeys"].tap()
+        app.buttons["Disconnect"].tap()
+        XCTAssertTrue(app.textFields["host"].waitForExistence(timeout: 10))
     }
 
     func testControlLocalDesktop() async throws {
@@ -137,14 +130,16 @@ final class WatchDesktopTests: XCTestCase {
         guard let port = env["VNC_E2E_PORT"] else { throw XCTSkip("Requires the local X11 desktop.") }
         let app = XCUIApplication()
         app.launch()
-        app.terminate()
-        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://127.0.0.1:\(port)")))
-        let control = app.buttons["review-control-mac"]
-        XCTAssertTrue(control.waitForExistence(timeout: 10))
-        control.tap()
-        XCTAssertTrue(app.staticTexts["Confirm VNC desktop"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.textFields["Mac username"].exists)
-        let secret = app.secureTextFields["VNC password"]
+        let address = app.textFields["host"]
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        address.tap()
+        if let previous = address.value as? String, previous != address.placeholderValue {
+            address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count))
+        }
+        address.typeText("127.0.0.1:\(port)\n")
+        XCTAssertTrue(app.navigationBars["Sign in"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.textFields["Username"].exists)
+        let secret = app.secureTextFields["Password"]
         let value = secret.value as? String
         if value == nil || value == "" || value == secret.placeholderValue {
             secret.tap()
@@ -199,15 +194,15 @@ final class WatchDesktopTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://127.0.0.1:\(port)")))
-        let connect = app.buttons["review-control-mac"]
+        let connect = app.buttons["review-connect"]
         XCTAssertTrue(connect.waitForExistence(timeout: 10))
         connect.tap()
-        XCTAssertTrue(app.staticTexts["Confirm Mac"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Sign in"].waitForExistence(timeout: 10))
         try signIn(app, env: env)
         let keyboard = app.buttons["Show Keyboard"]
         XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
         dismissFixturePasswordPrompt(in: app)
-        let waiting = app.staticTexts["Waiting for the remote desktop to respond."]
+        let waiting = app.staticTexts["Waiting for the computer…"]
         XCTAssertTrue(waiting.waitForExistence(timeout: 15))
         XCTAssertFalse(keyboard.exists && keyboard.isEnabled)
         let recovered = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: waiting)
@@ -215,17 +210,17 @@ final class WatchDesktopTests: XCTestCase {
         XCTAssertTrue(keyboard.isEnabled)
         XCTAssertTrue(waiting.waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["Connection lost"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["The remote desktop stopped responding."].exists)
+        XCTAssertTrue(app.staticTexts["127.0.0.1 stopped responding."].exists)
         XCTAssertFalse(keyboard.exists)
         app.buttons["Reconnect"].tap()
-        XCTAssertTrue(app.staticTexts["Confirm Mac"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Sign in"].waitForExistence(timeout: 10))
         try signIn(app, env: env)
         XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
     }
 
     /// Opt-in test on an explicitly selected Mac using Afar's saved Screen Sharing
     /// account. The idle observation never types or clicks at the remote console.
-    func testIdleMacConsoleOverTailnet() throws {
+    func testIdleDesktop() throws {
         let env = ProcessInfo.processInfo.environment
         guard let address = env["VNC_IDLE_MAC_ADDRESS"], let peer = env["VNC_IDLE_MAC_PEER"] else {
             throw XCTSkip("Requires a selected Mac and its saved Screen Sharing account.")
@@ -233,13 +228,13 @@ final class WatchDesktopTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://\(address)")))
-        let control = app.buttons["review-control-mac"]
+        let control = app.buttons["review-connect"]
         XCTAssertTrue(control.waitForExistence(timeout: 12))
         control.tap()
-        let confirm = app.staticTexts["Confirm Mac"]
+        let confirm = app.navigationBars["Sign in"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 12))
         guard app.staticTexts[peer].exists, app.buttons["Sign In"].isEnabled else {
-            XCTFail("Expected the selected tailnet peer and saved account")
+            XCTFail("Expected the selected peer and saved account")
             return
         }
         app.buttons["Sign In"].tap()
@@ -263,7 +258,7 @@ final class WatchDesktopTests: XCTestCase {
     }
 
     private func signIn(_ app: XCUIApplication, env: [String: String]) throws {
-        let user = app.textFields["Mac username"]
+        let user = app.textFields["Username"]
         let name = try XCTUnwrap(env["VNC_E2E_ARD_USERNAME"])
         if user.value as? String != name {
             user.tap()
@@ -272,9 +267,9 @@ final class WatchDesktopTests: XCTestCase {
             }
             user.typeText(name)
         }
-        let password = app.secureTextFields["Mac password"]
+        let password = app.secureTextFields["Password"]
         let value = password.value as? String
-        if value == nil || value == "" || value == "Mac password" {
+        if value == nil || value == "" || value == "Password" {
             password.tap()
             password.typeText(try XCTUnwrap(env["VNC_E2E_ARD_PASSWORD"]))
         }
@@ -307,7 +302,8 @@ final class WatchDesktopTests: XCTestCase {
     }
 
     private func showsIncrementalUpdate(_ image: UIImage) -> Bool {
-        guard let cgImage = image.cgImage,
+        guard let fullImage = image.cgImage,
+              let cgImage = fullImage.cropping(to: CGRect(x: 0, y: fullImage.height / 2, width: fullImage.width, height: 1)),
               let context = CGContext(data: nil, width: 2, height: 1, bitsPerComponent: 8,
                                       bytesPerRow: 8, space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),

@@ -12,20 +12,12 @@ settings:
     DEVELOPMENT_TEAM: X5BAWYYBBG
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
-packages:
-  RoyalVNCKit:
-    url: https://github.com/royalapplications/royalvnc.git
-    revision: 090b96eddeee183e9fec293c5cd881d302a4349d
 targets:
   VNC:
     type: application
     platform: iOS
     templates: [AfarRust]
     sources: [App, Apple/Shared]
-    dependencies:
-      # A dynamic library product: it must be copied into the app or it only loads in the simulator.
-      - package: RoyalVNCKit
-        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ethanmick.vnc
@@ -37,15 +29,13 @@ targets:
         # Supplies UILaunchScreen; Xcode merges it with the generated keys.
         INFOPLIST_FILE: App/Info.plist
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Connects to VNC servers on your local network.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Afar uses your local network to connect to computers you choose.
   VNCTests:
     type: bundle.unit-test
     platform: iOS
     sources: [Tests]
     dependencies:
       - target: VNC
-      - package: RoyalVNCKit
-        embed: false
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

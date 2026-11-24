@@ -1,3 +1,4 @@
+import AfarCore
 import CoreGraphics
 import Foundation
 import Testing
@@ -5,91 +6,58 @@ import Testing
 
 private let environment = ProcessInfo.processInfo.environment
 
-/// Runs against the server in `e2e/`. Use `e2e/test.sh`.
 @MainActor
 @Suite(.enabled(if: environment["VNC_E2E_PORT"] != nil), .serialized)
 struct EndToEndTests {
-    private func session(password: String) throws -> VNCSession {
-        let endpoint = try #require(Endpoint("localhost:\(environment["VNC_E2E_PORT"] ?? "")"))
-        return VNCSession(endpoint: endpoint, credentials: Credentials(username: "", password: password))
-    }
-
-    private func wait(for condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(15)
-        while !condition() {
-            try #require(ContinuousClock.now < deadline, "timed out")
+    private func checkConnection(port: String, method: DesktopLoginMethod, username: String = "",
+                                 password: String, expectedSize: CGSize?) async throws {
+        let host = environment["VNC_E2E_HOST"] ?? "localhost"
+        let endpoint = try #require(Endpoint("\(host):\(port)"))
+        let session = try #require(RustDesktopConnection(endpoint: endpoint))
+        defer { session.close() }
+        var signedIn = false
+        var receivedFrame = false
+        var closed = false
+        let observation = Task {
+            await session.observe { update in
+                switch update {
+                case let .login(_, offered):
+                    #expect(method == offered)
+                    signedIn = session.confirm(offered, username: username, password: password)
+                case let .frame(image):
+                    #expect(CGSize(width: image.width, height: image.height) == expectedSize)
+                    receivedFrame = true
+                    session.close()
+                case let .status(code, reason) where code == AFAR_CLOSED:
+                    #expect(signedIn, "Connection ended before sign-in: \(reason)")
+                    #expect(!reason.isEmpty)
+                    closed = true
+                default: break
+                }
+            }
+        }
+        defer { observation.cancel() }
+        let limit = ContinuousClock.now + .seconds(15)
+        while !closed && !receivedFrame && ContinuousClock.now < limit {
             try await Task.sleep(for: .milliseconds(50))
         }
+        #expect(signedIn)
+        #expect(receivedFrame == (expectedSize != nil))
+        #expect(closed == (expectedSize == nil))
     }
 
-    @Test func connectsAndReceivesTheScreen() async throws {
-        let session = try session(password: environment["VNC_E2E_PASSWORD"] ?? "")
-        try await wait { session.status == .connected && session.framebufferSize != .zero }
-
-        #expect(session.framebufferSize == CGSize(width: 1024, height: 768))
-        #expect(session.pointer == CGPoint(x: 512, y: 384))
-
-        var frame: CGImage?
-        try await wait {
-            frame = session.takeFrame()
-            return frame != nil
-        }
-        #expect(frame?.width == 1024)
-
-        session.disconnect()
-        try await wait { session.status == .disconnected(reason: nil) }
+    @Test(arguments: [true, false])
+    func screenSharingPassword(accepted: Bool) async throws {
+        try await checkConnection(port: try #require(environment["VNC_E2E_PORT"]), method: .vncPassword,
+                                  password: accepted ? try #require(environment["VNC_E2E_PASSWORD"]) : "wrong",
+                                  expectedSize: accepted ? CGSize(width: 1024, height: 768) : nil)
     }
 
-    @Test func typingChangesTheRemoteScreen() async throws {
-        let session = try session(password: environment["VNC_E2E_PASSWORD"] ?? "")
-        try await wait { session.status == .connected && session.takeFrame() != nil }
-
-        // The terminal is static once drawn, so let pending updates drain first.
-        try await Task.sleep(for: .seconds(1))
-        _ = session.takeFrame()
-        try await Task.sleep(for: .milliseconds(500))
-        #expect(session.takeFrame() == nil)
-
-        session.type("x")
-        try await wait { session.takeFrame() != nil }
-
-        session.press(.delete)
-        try await wait { session.takeFrame() != nil }
-        session.disconnect()
-    }
-
-    private func appleSession(password: String) throws -> VNCSession {
-        let endpoint = try #require(Endpoint("localhost:\(environment["VNC_E2E_ARD_PORT"] ?? "")"))
-        let username = environment["VNC_E2E_ARD_USERNAME"] ?? ""
-        return VNCSession(endpoint: endpoint, credentials: Credentials(username: username, password: password))
-    }
-
-    @Test(arguments: 0..<5)
-    func appleRemoteDesktopLoginSucceeds(attempt: Int) async throws {
-        let session = try appleSession(password: environment["VNC_E2E_ARD_PASSWORD"] ?? "")
-        try await wait { session.status != .connecting }
-
-        #expect(session.status == .connected)
-        session.disconnect()
-    }
-
-    @Test func appleRemoteDesktopRejectsAWrongPassword() async throws {
-        let session = try appleSession(password: "wrong")
-        try await wait { session.status != .connecting }
-
-        #expect(session.status == .disconnected(
-            reason: "Authentication failed. Security handshaking failed. Reason provided by the Server: Authentication or authorization failure"
-        ))
-    }
-
-    @Test func wrongPasswordFailsWithAReason() async throws {
-        let session = try session(password: "wrong")
-        try await wait { session.status != .connecting }
-
-        guard case .disconnected(let reason) = session.status else {
-            Issue.record("expected a disconnect, got \(session.status)")
-            return
-        }
-        #expect(reason != nil)
+    @Test(arguments: [true, false])
+    func accountLogin(accepted: Bool) async throws {
+        try await checkConnection(port: try #require(environment["VNC_E2E_ARD_PORT"]), method: .appleAccount,
+                                  username: try #require(environment["VNC_E2E_ARD_USERNAME"]),
+                                  password: accepted ? try #require(environment["VNC_E2E_ARD_PASSWORD"]) : "wrong",
+                                  expectedSize: accepted ? CGSize(width: 64, height: 64) : nil)
     }
 }

@@ -1,9 +1,22 @@
 # Afar
 
-Afar is a native screen sharing client for Mac, iPhone and iPad. The Mac app
-uses the [Afar Rust library](rust/afar/src/lib.rs) for endpoint parsing, login,
-display updates and input. On iOS the Control Desktop and Watch Desktop actions
-use the same library. The iOS Connect action uses RoyalVNCKit for other VNC servers.
+Afar lets you use a remote computer from your iPhone, iPad or Mac. All three
+use the [Afar Rust library](rust/afar/src/lib.rs) for screen sharing and input.
+
+## Use Afar on iPhone and iPad
+
+1. Enable Screen Sharing on the remote Mac, or enable a compatible VNC server on another computer.
+2. Enter its hostname or IP address in Afar and tap **Connect**. If you have a connection link such as `vnc://office.local:5901`, tap it and review the address. The default port is 5900.
+3. Check the computer’s address and sign in with the account or screen sharing password it requests. Afar remembers the last address and saves successful logins in Keychain.
+
+Drag one finger to move the pointer, tap to click, and tap the keyboard button
+to type. Open the ellipsis menu to disconnect. Opening a connection link during
+a session lets you review the new address before switching computers.
+
+Afar uses your device’s network connection. Standard VNC screen and input
+traffic requires a trusted network or an encrypted tunnel for privacy.
+When a Mac offers Apple’s RSA-SRP login, Afar displays its host key for verification
+and requests a protected virtual display. The physical display can go dark.
 
 ## Use Afar on macOS
 
@@ -17,42 +30,11 @@ In Control mode, click inside the desktop to focus it. Use the mouse, trackpad
 and keyboard directly. Command-W closes the local window and Command-Q quits
 Afar. Closing the window or choosing **Disconnect** ends the session.
 
-## Use Afar on iPhone and iPad
+## Apple High Performance
 
-Tap a link such as `vnc://mini.local:5901` to review the host in Afar, then tap
-**Connect**. During a session, canceling the review returns to your desktop.
-You can also enter the address directly. The default port is 5900. Enter
-credentials in the login fields. Links with credentials, paths, queries or
-fragments are rejected (a single trailing slash is accepted).
-
-## Watch a Mac on your tailnet
-
-Enable Screen Sharing on the Mac and connect both devices to Tailscale. Enter the
-Mac’s MagicDNS name or tailnet IP in Afar and tap **Control Desktop**. At **Confirm
-Mac**, compare the peer address with that Mac’s address in Tailscale, then use a
-Mac account allowed to control the screen. Drag one finger to move the pointer,
-tap to click, and use the keyboard button to type into the focused remote field.
-You can enter the console password this way after the Screen Sharing login.
-If the desktop goes quiet, Afar asks the host for one pixel. If that request
-goes unanswered, Afar resends its display encodings once to wake a sleeping Mac
-display. If the Mac still hasn’t replied, Afar shows **Checking connection**
-and pauses input. Controls resume when the host replies. If it stays silent, **Connection lost** offers a fresh connection.
-Open the hotkeys menu to disconnect. **Watch Desktop** opens a view-only Rust
-session. **Connect** opens the existing RoyalVNCKit client.
-
-The Rust viewer uses a TCP socket bound to an Apple VPN tunnel with tailnet
-addresses. The account login uses Apple security type 30 with the 1024-bit group
-observed on the mini. Type 30 encrypts the login credentials. Tailscale protects screen traffic and keyboard and pointer events. The user confirms the VPN and peer identity. Rust prefers zlib-compressed updates and accepts Raw
-32-bit pixels, applies incremental rectangles and supports desktop size changes
-up to 8,847,360 pixels. Unsupported configurations surface a connection error.
-
-## Apple High Performance preview
-
-On iPhone or iPad, choose **High Performance Mac**. On macOS, select **High
-Performance virtual display** before connecting. Verify the numeric Tailscale
-peer and SHA-256 host key, then sign in with a Mac account. This requests one
-1280 × 720 SDR virtual display at up to 60 Hz. The host chooses the display
-it grants. Apple's virtual-display session can blank the physical display.
+iOS negotiates Apple video during connection. On macOS, select **High
+Performance virtual display** before connecting. Afar requests one 1280 × 720
+SDR virtual display at up to 60 Hz. The host chooses the display it grants.
 
 Afar owns RSA-SRP, protected control, virtual-display requests, SRTP and HEVC
 packet assembly in Rust. The Apple viewer passes the compressed video to
@@ -81,20 +63,9 @@ Linux with Python cryptography, OpenSSL 3 and an FFmpeg build with libx265.
 For Apple app UI tests, run `e2e/apple_media_fixture.py --port 15940 --strips 4`
 and set `TEST_RUNNER_AFAR_MEDIA_FIXTURE_PORT=15940` on the test run.
 
-Afar displayed the real Mini's locked console in the iOS simulator at
-1280 × 720. The Mini reported about 30 transmitted frames per second during
-the check, and its pointer moved with the viewer's swipes. The native ARM64
-Linux example also authenticated to the Mini and decoded live video through
-libavcodec. For Docker Desktop validation, a local relay carried the encrypted
-traffic across the container's port-translating NAT. A native Linux viewer
-needs a return path to its fixed UDP media port. Use `--move-pointer` on the
-headless example to exercise input without clicking or typing.
-
-The physical iPhone Duo also displayed the locked Mini at 1280 × 720 and
-controlled its pointer. This check used the phone as the sole High Performance
-viewer. The locked-to-unlocked transition still needs a live check. The Mac
-app, simulator and Linux viewer also have synthetic video and input coverage
-for development.
+A native Linux viewer needs a return path to its fixed UDP media port.
+Use `--move-pointer` on the headless example to exercise input without clicking
+or typing. [Apple compatibility and device validation](docs/design/APPLE.md)
 
 ## Design
 
@@ -185,8 +156,7 @@ TEST_RUNNER_VNC_E2E_PASSWORD="$VNC_PASSWORD" \
 ### Local interactive desktop
 
 Run `docker compose -f e2e/compose.yml up -d --build --wait`. Open
-`127.0.0.1:5901` in the iOS simulator or a Debug Mac build and choose control
-or view-only access. At **Confirm VNC desktop**, enter the fixture’s
+`127.0.0.1:5901` in the iOS simulator or a Debug Mac build and choose **Connect**. Enter the fixture’s
 `VNC_PASSWORD` from `e2e/test.env`. Rust connects directly to x11vnc with RFB
 3.8 security type 2. Classic VNC accepts up to eight password bytes. The
 fixture publishes only on loopback. Use `docker compose -f e2e/compose.yml down`

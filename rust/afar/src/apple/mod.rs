@@ -57,6 +57,15 @@ impl ApplePeer {
         .await
         .map_err(|_| io::Error::other("Timed out identifying Mac."))?
     }
+    pub(crate) async fn from_offer(mut socket: TcpStream) -> io::Result<Self> {
+        let (key, fingerprint) = auth::identify_offered(&mut socket).await?;
+        Ok(Self {
+            socket,
+            key,
+            fingerprint,
+        })
+    }
+
     pub fn address(&self) -> io::Result<SocketAddr> {
         self.socket.peer_addr()
     }

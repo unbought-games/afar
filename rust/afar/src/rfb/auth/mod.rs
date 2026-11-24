@@ -99,10 +99,11 @@ impl Challenge {
     }
 }
 
-pub(crate) async fn negotiate(
+/// Apple extensions are offered only when the client echoes the Apple banner.
+pub(crate) async fn handshake(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
-    policy: AuthPolicy,
-) -> io::Result<Challenge> {
+    allow_apple_extensions: bool,
+) -> io::Result<(bool, Vec<u8>)> {
     let mut banner = [0; 12];
     stream.read_exact(&mut banner).await?;
     if banner != *b"RFB 003.889\n" && banner != *b"RFB 003.008\n" {
@@ -110,11 +111,22 @@ pub(crate) async fn negotiate(
             "This host does not offer a supported RFB version.",
         ));
     }
-    stream.write_all(b"RFB 003.008\n").await?;
+    let apple = allow_apple_extensions && banner == *b"RFB 003.889\n";
+    stream
+        .write_all(if apple { &banner } else { b"RFB 003.008\n" })
+        .await?;
     let count = stream.read_u8().await? as usize;
     let mut offers = vec![0; count];
     stream.read_exact(&mut offers).await?;
-    let method = policy.select(&offers)?;
+    Ok((apple, offers))
+}
+
+pub(crate) async fn challenge(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    policy: AuthPolicy,
+    offers: &[u8],
+) -> io::Result<Challenge> {
+    let method = policy.select(offers)?;
     stream.write_u8(method as u8).await?;
     match method {
         LoginMethod::AppleAccount => Ok(Challenge::AppleAccount(ard::challenge(stream).await?)),
@@ -154,10 +166,15 @@ mod tests {
             assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0);
         };
         let attempt = async move {
+            let (_, offers) = handshake(&mut client, false).await.unwrap();
             assert!(
-                negotiate(&mut client, AuthPolicy::PreferAppleAllowVncPassword)
-                    .await
-                    .is_err()
+                challenge(
+                    &mut client,
+                    AuthPolicy::PreferAppleAllowVncPassword,
+                    &offers
+                )
+                .await
+                .is_err()
             );
         };
         tokio::join!(server, attempt);

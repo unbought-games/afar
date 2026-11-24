@@ -3,8 +3,8 @@ import Testing
 
 struct EndpointTests {
     @Test(arguments: [
-        ("mini.forest-tetra.ts.net", "mini.forest-tetra.ts.net", 5900),
-        ("vnc://mini.forest-tetra.ts.net", "mini.forest-tetra.ts.net", 5900),
+        ("office.example.com", "office.example.com", 5900),
+        ("vnc://office.example.com", "office.example.com", 5900),
         ("vnc://localhost:5901", "localhost", 5901),
         ("  192.168.1.20:5902\n", "192.168.1.20", 5902),
         ("[::1]:5901", "::1", 5901),

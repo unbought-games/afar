@@ -1,4 +1,4 @@
-//! View or control an RFB desktop over a confirmed tailnet route.
+//! Interactive and view-only remote desktop sessions.
 use crate::rfb::auth;
 pub use auth::{AuthPolicy, Credentials, LoginMethod, LoginResponse};
 mod desktop;
@@ -72,6 +72,46 @@ async fn deadline<T>(f: impl Future<Output = io::Result<T>>) -> io::Result<T> {
         })?
 }
 
+enum ConnectionProfile {
+    Standard(AuthPolicy),
+    HighPerformance,
+    Automatic,
+}
+
+enum Negotiated {
+    Desktop(tokio::net::TcpStream, auth::Challenge),
+    Video(crate::apple::ApplePeer),
+}
+
+impl ConnectionProfile {
+    async fn negotiate(self, endpoint: &Endpoint) -> io::Result<Negotiated> {
+        use crate::apple::ApplePeer;
+        use tokio::net::TcpStream;
+        let (mut socket, policy, allow_extensions) = match self {
+            Self::HighPerformance => {
+                return Ok(Negotiated::Video(ApplePeer::connect(endpoint).await?));
+            }
+            Self::Automatic => (
+                TcpStream::connect((endpoint.host.as_str(), endpoint.port)).await?,
+                AuthPolicy::PreferAppleAllowVncPassword,
+                true,
+            ),
+            Self::Standard(policy) => (
+                route::connect(&endpoint.host, endpoint.port).await?,
+                policy,
+                false,
+            ),
+        };
+        socket.set_nodelay(true)?;
+        let (apple, offers) = auth::handshake(&mut socket, allow_extensions).await?;
+        if apple && offers.contains(&33) {
+            return Ok(Negotiated::Video(ApplePeer::from_offer(socket).await?));
+        }
+        let challenge = auth::challenge(&mut socket, policy, &offers).await?;
+        Ok(Negotiated::Desktop(socket, challenge))
+    }
+}
+
 pub struct WatchSession {
     shared: Arc<Shared>,
     login: Option<oneshot::Sender<LoginResponse>>,
@@ -92,16 +132,18 @@ impl WatchSession {
         control: bool,
         policy: AuthPolicy,
     ) -> io::Result<Self> {
-        Self::start_mode(endpoint, control, policy, false)
+        Self::start_mode(endpoint, control, ConnectionProfile::Standard(policy))
     }
     pub fn start_high_performance(endpoint: Endpoint, control: bool) -> io::Result<Self> {
-        Self::start_mode(endpoint, control, AuthPolicy::AppleAccountOnly, true)
+        Self::start_mode(endpoint, control, ConnectionProfile::HighPerformance)
+    }
+    pub fn connect(endpoint: Endpoint) -> io::Result<Self> {
+        Self::start_mode(endpoint, true, ConnectionProfile::Automatic)
     }
     fn start_mode(
         endpoint: Endpoint,
         control: bool,
-        policy: AuthPolicy,
-        high_performance: bool,
+        profile: ConnectionProfile,
     ) -> io::Result<Self> {
         let shared = Arc::new(Shared {
             video: Mutex::default(),
@@ -124,13 +166,19 @@ impl WatchSession {
                         .enable_all()
                         .build()?;
                     runtime.block_on(async {
-                        if high_performance {
-                            return high_performance::run(endpoint, answer, worker.clone(), stop).await;
-                        }
+                        let negotiated = tokio::select! {
+                            biased;
+                            _ = &mut stop => return Ok(()),
+                            result = deadline(profile.negotiate(&endpoint)) => result?,
+                        };
+                        let (socket, challenge) = match negotiated {
+                            Negotiated::Video(peer) => return high_performance::run(peer, answer, worker.clone(), stop).await,
+                            Negotiated::Desktop(socket, challenge) => (socket, challenge),
+                        };
                         let socket = tokio::select! {
                             biased;
                             _ = &mut stop => return Ok(()),
-                            result = authenticate(endpoint, policy, answer, worker.clone()) => result?,
+                            result = authenticate(socket, challenge, answer, worker.clone()) => result?,
                         };
                         desktop::watch(socket, worker.clone(), stop).await
                     })
@@ -188,15 +236,12 @@ impl Drop for WatchSession {
 }
 
 async fn authenticate(
-    endpoint: Endpoint,
-    policy: AuthPolicy,
+    mut socket: tokio::net::TcpStream,
+    challenge: auth::Challenge,
     answer: oneshot::Receiver<LoginResponse>,
     shared: Arc<Shared>,
 ) -> io::Result<tokio::net::TcpStream> {
-    let mut socket = deadline(route::connect(&endpoint.host, endpoint.port)).await?;
-    socket.set_nodelay(true)?;
     let peer = socket.peer_addr()?;
-    let challenge = deadline(auth::negotiate(&mut socket, policy)).await?;
     shared.set(Status::ConfirmPeer(LoginPrompt {
         peer,
         method: challenge.method(),

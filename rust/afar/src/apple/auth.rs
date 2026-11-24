@@ -13,18 +13,16 @@ const OPTIONS: &[u8] =
     b"mda=SHA-512,replay_detection,conf+int=ChaCha20-Poly1305,kdf=SALTED-SHA512-PBKDF2";
 
 pub(super) async fn identify(socket: &mut TcpStream) -> io::Result<(RsaPublicKey, [u8; 32])> {
-    let mut banner = [0; 12];
-    socket.read_exact(&mut banner).await?;
-    if &banner != b"RFB 003.889\n" {
-        return Err(invalid("Apple Screen Sharing 3.889 is unavailable."));
-    }
-    socket.write_all(&banner).await?;
-    let count = socket.read_u8().await?;
-    let mut methods = vec![0; usize::from(count)];
-    socket.read_exact(&mut methods).await?;
-    if !methods.contains(&33) {
+    let (apple, methods) = crate::rfb::auth::handshake(socket, true).await?;
+    if !apple || !methods.contains(&33) {
         return Err(invalid("This Mac does not offer RSA-SRP."));
     }
+    identify_offered(socket).await
+}
+
+pub(super) async fn identify_offered(
+    socket: &mut TcpStream,
+) -> io::Result<(RsaPublicKey, [u8; 32])> {
     socket.write_u8(33).await?;
     envelope(socket, 0, &[], 0).await?;
     let key_response = packet(socket).await?;

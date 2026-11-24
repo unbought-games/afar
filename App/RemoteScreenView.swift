@@ -1,9 +1,8 @@
 import SwiftUI
 import UIKit
-import RoyalVNCKit
 
 struct RemoteScreen: UIViewRepresentable {
-    let session: any DesktopSession
+    let session: DesktopSession
     let showsKeyboard: Bool
 
     func makeUIView(context: Context) -> RemoteScreenView {
@@ -23,10 +22,9 @@ struct RemoteScreen: UIViewRepresentable {
 /// long-press drags, two-finger drag scrolls, pinch zooms.
 final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private static let scrollStep: CGFloat = 24
-    private static let minimumCursorScale: CGFloat = 0.5
-    private static let fallbackCursorSize: CGFloat = 10
+    private static let cursorSize: CGFloat = 10
 
-    private let session: any DesktopSession
+    private let session: DesktopSession
     private let imageLayer = CALayer()
     private let cursorLayer = CALayer()
     private var zoom: CGFloat = 1
@@ -35,7 +33,7 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private lazy var movePan = UIPanGestureRecognizer(target: self, action: #selector(handleMove))
     private lazy var dragPress = UILongPressGestureRecognizer(target: self, action: #selector(handleDrag))
 
-    init(session: any DesktopSession) {
+    init(session: DesktopSession) {
         self.session = session
         super.init(frame: .zero)
 
@@ -45,7 +43,10 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
         imageLayer.magnificationFilter = .nearest
         imageLayer.contentsGravity = .resize
-        cursorLayer.contentsGravity = .resize
+        cursorLayer.backgroundColor = UIColor.white.cgColor
+        cursorLayer.borderColor = UIColor.black.cgColor
+        cursorLayer.borderWidth = 1.5
+        cursorLayer.cornerRadius = Self.cursorSize / 2
         layer.addSublayer(imageLayer)
         layer.addSublayer(cursorLayer)
 
@@ -105,6 +106,14 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         Viewport(content: session.framebufferSize, bounds: bounds.size, zoom: zoom, pointer: session.pointer)
     }
 
+    override var accessibilityFrame: CGRect {
+        get {
+            let visible = viewport.contentFrame.intersection(bounds.inset(by: safeAreaInsets))
+            return UIAccessibility.convertToScreenCoordinates(visible, in: self)
+        }
+        set { super.accessibilityFrame = newValue }
+    }
+
     @objc private func render() {
         let viewport = viewport
         let pointerPosition = viewport.viewPoint(for: session.pointer)
@@ -121,27 +130,9 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         }
         imageLayer.frame = viewport.contentFrame
 
-        if let cursor = session.cursor {
-            let scale = max(viewport.scale, Self.minimumCursorScale)
-            cursorLayer.contents = cursor.image
-            cursorLayer.backgroundColor = nil
-            cursorLayer.borderWidth = 0
-            cursorLayer.cornerRadius = 0
-            cursorLayer.frame = CGRect(
-                x: pointerPosition.x - cursor.hotspot.x * scale,
-                y: pointerPosition.y - cursor.hotspot.y * scale,
-                width: cursor.size.width * scale,
-                height: cursor.size.height * scale
-            )
-        } else {
-            let size = Self.fallbackCursorSize
-            cursorLayer.contents = nil
-            cursorLayer.backgroundColor = UIColor.white.cgColor
-            cursorLayer.borderColor = UIColor.black.cgColor
-            cursorLayer.borderWidth = 1.5
-            cursorLayer.cornerRadius = size / 2
-            cursorLayer.frame = CGRect(x: pointerPosition.x - size / 2, y: pointerPosition.y - size / 2, width: size, height: size)
-        }
+        let size = Self.cursorSize
+        cursorLayer.frame = CGRect(x: pointerPosition.x - size / 2, y: pointerPosition.y - size / 2,
+                                   width: size, height: size)
 
         CATransaction.commit()
     }
