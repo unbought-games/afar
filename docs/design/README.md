@@ -2,13 +2,13 @@
 
 Afar will use one owned, portable Rust remote-desktop library. The first clients are the existing iPhone/iPad app and a native Mac viewer. The same library should serve other practical targets, including Windows, Linux/Raspberry Pi, Android and visionOS, as Afar brings a working client to each.
 
-Rust implements endpoint parsing and view-only and interactive Mac sessions over an explicitly confirmed tailnet route. The [existing app](../../README.md) targets iPhone and iPad on iOS 17 or later and uses SwiftUI, UIKit, and RoyalVNCKit, pinned at `090b96e` in [project.yml](../../project.yml).
+Rust implements endpoint parsing and view-only and interactive Mac sessions over an explicitly confirmed tailnet route. The [Mac app](../../Mac) uses the shared Swift-to-Rust bridge for every session. The [mobile app](../../README.md) targets iPhone and iPad on iOS 17 or later and uses SwiftUI, UIKit, and RoyalVNCKit, pinned at `090b96e` in [project.yml](../../project.yml).
 
 ## Current app baseline
 
 | Area | Current implementation |
 | --- | --- |
-| Connection | The connect form and iOS link handler share the Rust endpoint parser. Opening a link presents the destination for review. The detailed URI design also covers later options. [Endpoint.swift](../../App/Endpoint.swift), [connection design](CONNECTION_DETAILS.md#endpoint-parsing-for-fast-launch) |
+| Connection | The connect form and iOS link handler share the Rust endpoint parser. Opening a link presents the destination for review. The detailed URI design also covers later options. [Endpoint.swift](../../Apple/Shared/Endpoint.swift), [connection design](CONNECTION_DETAILS.md#endpoint-parsing-for-fast-launch) |
 | Session and credentials | Rust handles Control Mac and Watch Desktop, including type 30 login, Raw screen updates and interactive RFB input. Connect uses RoyalVNCKit. The app stores successful login passwords in Keychain. Modern Apple authentication, protected input, virtual displays, and High Performance media are in the planned Apple extension. [VNCSession.swift](../../App/VNCSession.swift), [SavedPassword.swift](../../App/SavedPassword.swift), [Apple design](APPLE.md) |
 | Input and display | The app provides local zoom, trackpad gestures with two-axis wheel events, and ASCII-oriented software keyboard input. The proposed library adds shared Unicode and secret typing. [RemoteScreenView.swift](../../App/RemoteScreenView.swift), [text input design](TEXT_INPUT.md) |
 | Test coverage | The Swift app has fixtures for x11vnc and simulated Apple Remote Desktop type 30 login, plus UI tests for opening a link and reviewing the destination. The Rust tests exercise login, cancellation, incremental pixels and input ordering. The simulator drives an X11 desktop through the same type 30 session. [EndToEndTests.swift](../../Tests/EndToEndTests.swift), [validation plan](VALIDATION.md) |

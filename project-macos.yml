@@ -1,0 +1,42 @@
+name: AfarMac
+include: [apple-rust.yml]
+options:
+  deploymentTarget:
+    macOS: "14.0"
+targets:
+  AfarMac:
+    type: application
+    platform: macOS
+    productName: Afar
+    templates: [AfarRust]
+    sources: [Mac, Apple/Shared]
+    settings:
+      base:
+        PRODUCT_NAME: Afar
+        SWIFT_VERSION: "6.0"
+        PRODUCT_BUNDLE_IDENTIFIER: com.ethanmick.afar.mac
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Mac/Info.plist
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Connects to the Mac you choose for screen sharing.
+        ENABLE_APP_SANDBOX: YES
+        ENABLE_OUTGOING_NETWORK_CONNECTIONS: YES
+  AfarMacUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources: [MacUITests]
+    dependencies:
+      - target: AfarMac
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ethanmick.afar.mac.uitests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  AfarMac:
+    build:
+      targets:
+        AfarMac: all
+    test:
+      targets: [AfarMacUITests]

@@ -16,7 +16,11 @@ pub(super) async fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
     let mut last =
         io::Error::other("Use your Mac’s Tailscale IP or MagicDNS name and enable Tailscale.");
     for address in addresses {
-        #[cfg(any(test, all(target_os = "ios", target_env = "sim")))]
+        #[cfg(any(
+            test,
+            all(target_os = "ios", target_env = "sim"),
+            all(target_os = "macos", debug_assertions)
+        ))]
         if address.ip().is_loopback() {
             return TcpStream::connect(address).await;
         }
@@ -67,7 +71,7 @@ async fn connect_tunnel(address: SocketAddr) -> io::Result<TcpStream> {
         }
         candidate = Some((index, ip));
     }
-    let (index, local) = candidate
+    let (index, _local) = candidate
         .ok_or_else(|| io::Error::other("Enable Tailscale on this device and try again."))?;
     let socket = if address.is_ipv4() {
         TcpSocket::new_v4()?
@@ -79,8 +83,17 @@ async fn connect_tunnel(address: SocketAddr) -> io::Result<TcpStream> {
     } else {
         SockRef::from(&socket).bind_device_by_index_v6(Some(index))?;
     }
-    socket.bind(SocketAddr::new(local, 0))?;
-    socket.connect(address).await
+    // macOS App Sandbox denies an explicit bind(2) for a client-only app.
+    // IP_BOUND_IF still pins the outbound connect to the selected tunnel.
+    #[cfg(not(target_os = "macos"))]
+    socket.bind(SocketAddr::new(_local, 0))?;
+    let stream = socket.connect(address).await?;
+    if !tail_address(stream.local_addr()?.ip()) {
+        return Err(io::Error::other(
+            "The connection did not use a Tailscale address.",
+        ));
+    }
+    Ok(stream)
 }
 
 #[cfg(not(target_vendor = "apple"))]

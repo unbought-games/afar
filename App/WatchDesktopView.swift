@@ -14,7 +14,7 @@ struct WatchDesktopView: View {
     let finish: (String?) -> Void
     @State private var username: String
     @State private var password: String
-    @State private var handle: OpaquePointer?
+    @State private var connection: RustDesktopConnection?
     @State private var status = AFAR_CONNECTING
     @State private var peer = ""
     @State private var controls: RustDesktopSession?
@@ -118,18 +118,18 @@ struct WatchDesktopView: View {
     }
 
     private func confirm() {
-        guard let handle else { return }
+        guard let connection else { return }
         guard !account.utf8.contains(0), !password.utf8.contains(0) else {
             finish("Mac credentials cannot contain a null character.")
             return
         }
-        if afar_watch_confirm(handle, account, password) {
+        if connection.confirm(username: account, password: password) {
             status = AFAR_AUTHENTICATING
         }
     }
 
     @MainActor private func run() async {
-        guard let session = afar_desktop_start(request.endpoint.host, request.endpoint.port, request.control) else {
+        guard let session = RustDesktopConnection(endpoint: request.endpoint, control: request.control) else {
             finish("Couldn’t start the Rust viewer.")
             return
         }
@@ -137,82 +137,48 @@ struct WatchDesktopView: View {
         controls = nil
         frame = nil
         status = AFAR_CONNECTING
-        handle = session
+        connection = session
         defer {
-            if handle == session {
+            if connection === session {
                 controls?.detach()
                 controls = nil
                 frame = nil
-                handle = nil
+                connection = nil
                 status = AFAR_CONNECTING
             }
-            afar_watch_free(session)
+            session.close()
         }
         var receivedScreen = false
-        var detail = [CChar](repeating: 0, count: 512)
-        while !Task.isCancelled {
-            let code = Int(afar_watch_status(session, &detail, detail.count))
-            if code != status {
+        await session.observe { update in
+            switch update {
+            case let .status(code, detail):
+                status = code
                 switch code {
+                case AFAR_CONFIRM_PEER: peer = detail
                 case AFAR_CHECKING: Self.log.notice("Desktop reply overdue; pausing input")
                 case AFAR_LIVE where receivedScreen: Self.log.notice("Desktop replies resumed")
                 case AFAR_LIVE: Self.log.info("Rust desktop is live")
-                case AFAR_CLOSED where receivedScreen: Self.log.notice("Live desktop connection ended")
+                case AFAR_CLOSED where receivedScreen:
+                    Self.log.notice("Live desktop connection ended")
+                    lostConnection = detail.isEmpty ? "The screen sharing connection closed." : detail
+                case AFAR_CLOSED: finish(detail)
                 default: break
                 }
-                status = code
-            }
-            if code == AFAR_CLOSED {
-                let reason = detail.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-                if receivedScreen {
-                    lostConnection = reason.isEmpty ? "The screen sharing connection closed." : reason
+            case let .frame(image):
+                if !receivedScreen {
+                    receivedScreen = true
+                    UserDefaults.standard.set(account, forKey: "username")
+                    SavedPassword.save(password, for: request.endpoint, username: account)
+                    password = ""
+                }
+                if request.control {
+                    let desktop = controls ?? RustDesktopSession(connection: session, finish: finish)
+                    desktop.update(image)
+                    if controls == nil { controls = desktop }
                 } else {
-                    finish(reason)
-                }
-                return
-            }
-            if code == AFAR_CONFIRM_PEER {
-                let address = detail.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-                if address != peer { peer = address }
-            }
-            if code == AFAR_LIVE {
-                let next = afar_watch_take_frame(session)
-                if next.pixels != nil {
-                    guard let image = Self.image(next) else {
-                        finish("Couldn’t display the Mac’s screen.")
-                        return
-                    }
-                    if !receivedScreen {
-                        receivedScreen = true
-                        UserDefaults.standard.set(account, forKey: "username")
-                        SavedPassword.save(password, for: request.endpoint, username: account)
-                        password = ""
-                    }
-                    if request.control {
-                        let desktop = controls ?? RustDesktopSession(handle: session, finish: finish)
-                        desktop.update(image)
-                        if controls == nil { controls = desktop }
-                    } else {
-                        frame = image
-                    }
+                    frame = image
                 }
             }
-            do { try await Task.sleep(for: .milliseconds(code == AFAR_LIVE ? 33 : 100)) }
-            catch { return }
         }
-    }
-
-    // Core Graphics retains this immutable Rust allocation until it finishes drawing.
-    private static func image(_ frame: AfarFrame) -> CGImage? {
-        guard let provider = CGDataProvider(dataInfo: nil, data: frame.pixels, size: frame.length, releaseData: { _, bytes, count in
-            afar_watch_free_frame(AfarFrame(width: 0, height: 0, pixels: UnsafeMutableRawPointer(mutating: bytes).assumingMemoryBound(to: UInt8.self), length: count))
-        }) else {
-            afar_watch_free_frame(frame)
-            return nil
-        }
-        return CGImage(width: Int(frame.width), height: Int(frame.height), bitsPerComponent: 8, bitsPerPixel: 32,
-                       bytesPerRow: Int(frame.width) * 4, space: CGColorSpaceCreateDeviceRGB(),
-                       bitmapInfo: [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue)],
-                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 }

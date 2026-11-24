@@ -320,6 +320,36 @@ mod fixture_tests {
     }
 
     #[test]
+    #[ignore = "requires both the type 30 fixture and the Docker X11 desktop"]
+    fn two_servers_have_independent_sessions() {
+        let connect = |address| {
+            let mut session = WatchSession::start(Endpoint::parse(address).unwrap()).unwrap();
+            wait(|| matches!(session.status(), Status::ConfirmPeer(_)).then_some(()));
+            assert!(session.confirm(Credentials {
+                username: env::var("ARD_USERNAME").unwrap(),
+                password: Zeroizing::new(env::var("ARD_PASSWORD").unwrap()),
+            }));
+            session
+        };
+        let mut x11 = connect("127.0.0.1:5903");
+        let x11_frame = wait(|| x11.take_frame());
+        let simulated_mac = connect("127.0.0.1:5902");
+        wait(|| matches!(simulated_mac.status(), Status::Live).then_some(()));
+        assert_eq!((x11_frame.width, x11_frame.height), (1024, 768));
+        assert!(matches!(x11.status(), Status::Live));
+
+        x11.disconnect();
+        wait(|| matches!(x11.status(), Status::Closed(_)).then_some(()));
+        let update = wait(|| {
+            simulated_mac
+                .take_frame()
+                .filter(|frame| frame.pixels[32 * 4..33 * 4] == [0, 255, 0, 0])
+        });
+        assert_eq!((update.width, update.height), (64, 64));
+        assert!(matches!(simulated_mac.status(), Status::Live));
+    }
+
+    #[test]
     #[ignore = "requires the local e2e/ard_server.py fixture"]
     fn login_first_frame_incremental_frame_and_disconnect() {
         let endpoint = Endpoint::parse("127.0.0.1:5902").unwrap();

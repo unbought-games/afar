@@ -1,0 +1,85 @@
+import AfarCore
+import CoreGraphics
+
+/// Serializes the Apple clients' access to one Rust worker and its frame queue.
+@MainActor
+final class RustDesktopConnection: Identifiable {
+    enum Update {
+        case status(Int, String)
+        case frame(CGImage)
+    }
+
+    // Own the opaque pointer independently of the view and its polling task.
+    private final class Handle {
+        let pointer: OpaquePointer
+        init(_ pointer: OpaquePointer) { self.pointer = pointer }
+        deinit { afar_watch_free(pointer) }
+    }
+    private var handle: Handle?
+
+    init?(endpoint: Endpoint, control: Bool) {
+        guard let pointer = afar_desktop_start(endpoint.host, endpoint.port, control) else { return nil }
+        handle = Handle(pointer)
+    }
+
+    func close() { handle = nil }
+
+    func confirm(username: String, password: String) -> Bool {
+        guard let handle, !username.utf8.contains(0), !password.utf8.contains(0) else { return false }
+        return afar_watch_confirm(handle.pointer, username, password)
+    }
+
+    func releaseInput() {
+        if let handle { _ = afar_desktop_release(handle.pointer) }
+    }
+
+    /// A status transition can pause input between UI polls. Only a rejected
+    /// event on a still-live connection requires the client to disconnect.
+    @discardableResult
+    func send(_ event: (OpaquePointer) -> Bool, onFailure: () -> Void) -> Bool {
+        guard let handle else { return false }
+        if event(handle.pointer) { return true }
+        if afar_watch_status(handle.pointer, nil, 0) == AFAR_LIVE { onFailure() }
+        return false
+    }
+
+    func observe(_ update: (Update) -> Void) async {
+        var previous: Int?
+        var detail = [CChar](repeating: 0, count: 512)
+        while !Task.isCancelled, let pointer = handle?.pointer {
+            let status = Int(afar_watch_status(pointer, &detail, detail.count))
+            if previous != status {
+                let message = detail.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+                update(.status(status, message))
+                previous = status
+            }
+            guard handle != nil, status != AFAR_CLOSED else { return }
+            if status == AFAR_LIVE {
+                let frame = afar_watch_take_frame(pointer)
+                if frame.pixels != nil {
+                    guard let image = Self.image(frame) else {
+                        update(.status(AFAR_CLOSED, "Couldn’t display the Mac’s screen."))
+                        return
+                    }
+                    update(.frame(image))
+                }
+            }
+            do { try await Task.sleep(for: .milliseconds(status == AFAR_LIVE ? 33 : 100)) }
+            catch { return }
+        }
+    }
+
+    // Core Graphics retains this immutable Rust allocation until it finishes drawing.
+    nonisolated private static func image(_ frame: AfarFrame) -> CGImage? {
+        guard let provider = CGDataProvider(dataInfo: nil, data: frame.pixels, size: frame.length, releaseData: { @Sendable _, bytes, count in
+            afar_watch_free_frame(AfarFrame(width: 0, height: 0, pixels: UnsafeMutableRawPointer(mutating: bytes).assumingMemoryBound(to: UInt8.self), length: count))
+        }) else {
+            afar_watch_free_frame(frame)
+            return nil
+        }
+        return CGImage(width: Int(frame.width), height: Int(frame.height), bitsPerComponent: 8, bitsPerPixel: 32,
+                       bytesPerRow: Int(frame.width) * 4, space: CGColorSpaceCreateDeviceRGB(),
+                       bitmapInfo: [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue)],
+                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+}

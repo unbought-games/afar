@@ -49,11 +49,11 @@ final class RustDesktopSession: DesktopSession {
     var heldModifiers: Set<Modifier> = []
     var cursor: RemoteCursor? { nil }
     @ObservationIgnored private var frame: CGImage?
-    @ObservationIgnored private var handle: OpaquePointer?
+    @ObservationIgnored private var connection: RustDesktopConnection?
     private let finish: (String?) -> Void
 
-    init(handle: OpaquePointer, finish: @escaping (String?) -> Void) {
-        self.handle = handle
+    init(connection: RustDesktopConnection, finish: @escaping (String?) -> Void) {
+        self.connection = connection
         self.finish = finish
     }
 
@@ -121,12 +121,12 @@ final class RustDesktopSession: DesktopSession {
 
     func releaseInput() {
         heldModifiers = []
-        if let handle { _ = afar_desktop_release(handle) }
+        connection?.releaseInput()
     }
 
     func detach() {
         releaseInput()
-        handle = nil
+        connection = nil
     }
 
     func disconnect() {
@@ -136,16 +136,9 @@ final class RustDesktopSession: DesktopSession {
 
     @discardableResult
     private func submit(_ action: (OpaquePointer) -> Bool) -> Bool {
-        guard let handle else { return false }
-        if !action(handle) {
-            // The worker can pause or close between two UI polls. Its status
-            // owns the warning, recovery and disconnect reason in that case.
-            let state = afar_watch_status(handle, nil, 0)
-            guard state == AFAR_LIVE else { return false }
+        connection?.send(action) {
             detach()
             finish("Remote input stopped. Reconnect to continue.")
-            return false
-        }
-        return true
+        } ?? false
     }
 }

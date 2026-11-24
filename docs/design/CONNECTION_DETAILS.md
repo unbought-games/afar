@@ -65,7 +65,7 @@ Optional transport providers may expose OS TCP RTT; Apple media can expose suita
 
 ## Endpoint parsing for fast launch
 
-The [Rust endpoint parser](../../rust/afar/src/lib.rs) accepts a host and optional port from the Connect form or a `vnc://` link through the [Swift binding](../../App/Endpoint.swift). Links open a review form. The following contract includes future options beyond this first increment. [Current app baseline](README.md#current-app-baseline)
+The [Rust endpoint parser](../../rust/afar/src/lib.rs) accepts a host and optional port from the Connect form or a `vnc://` link through the [Swift binding](../../Apple/Shared/Endpoint.swift). Links open a review form. The following contract includes future options beyond this first increment. [Current app baseline](README.md#current-app-baseline)
 
 Provide pure `vnc://` parse/validate/canonicalize helpers based on RFC 7869, plus a separate legacy display-number parser. Parsing produces a connection request and structured warnings/errors; it performs no DNS, connection, trust acceptance or secret lookup. The default URI port is 5900; `vnc://host:1` denotes port 1, not display 1. [URI definition](https://www.rfc-editor.org/rfc/rfc7869.html).
 

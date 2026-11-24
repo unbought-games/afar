@@ -7,6 +7,8 @@ manifest="$SRCROOT/rust/afar/Cargo.toml"
 set --
 for arch in $ARCHS; do
     case "$PLATFORM_NAME/$arch" in
+        macosx/arm64) target=aarch64-apple-darwin ;;
+        macosx/x86_64) target=x86_64-apple-darwin ;;
         iphoneos/arm64) target=aarch64-apple-ios ;;
         iphonesimulator/arm64) target=aarch64-apple-ios-sim ;;
         iphonesimulator/x86_64) target=x86_64-apple-ios ;;

@@ -1,8 +1,23 @@
 # Afar
 
-A minimal VNC client for iPhone and iPad, designed for the iPhone Duo. SwiftUI on
-top of [RoyalVNCKit](https://github.com/royalapplications/royalvnc), with a shared
-[Rust library](rust/afar/src/lib.rs) for connection addresses, Mac screen updates, and remote input.
+Afar is a native screen sharing client for Mac, iPhone and iPad. The Mac app
+uses the [Afar Rust library](rust/afar/src/lib.rs) for endpoint parsing, login,
+display updates and input. On iOS the Control Mac and Watch Desktop actions
+use the same library. The iOS Connect action uses RoyalVNCKit for other VNC servers.
+
+## Use Afar on macOS
+
+Enable Screen Sharing on the remote Mac and connect both Macs to Tailscale.
+Enter the remote Mac’s MagicDNS name or tailnet IP, choose **Control** or
+**View only**, and click **Connect**. Compare the displayed peer address with
+the remote Mac’s address in Tailscale before entering its account credentials.
+Afar remembers the last address and asks for the password at each login.
+
+In Control mode, click inside the desktop to focus it. Use the mouse, trackpad
+and keyboard directly. Command-W closes the local window and Command-Q quits
+Afar. Closing the window or choosing **Disconnect** ends the session.
+
+## Use Afar on iPhone and iPad
 
 Tap a link such as `vnc://mini.local:5901` to review the host in Afar, then tap
 **Connect**. During a session, canceling the review returns to your desktop.
@@ -38,7 +53,23 @@ shared Rust engine for Afar, starting with iOS and macOS. The
 [build order](docs/design/README.md#what-order-to-build-this-in) pairs each
 library increment with a working app feature or a new connection.
 
-## Build
+## Build for macOS
+
+The standalone Mac project targets macOS 14 and later. With Xcode, XcodeGen
+and stable Rust installed, generate and open the project from the repository root.
+
+```sh
+xcodegen generate --spec project-macos.yml
+open AfarMac.xcodeproj
+```
+
+Run the **AfarMac** scheme on **My Mac**. Debug builds use the active
+architecture. For a universal release, install both Rust targets with
+`rustup target add aarch64-apple-darwin x86_64-apple-darwin`. The Mac project
+has no Swift package dependencies. Its Swift-to-Rust bridge lives in
+[Apple/Shared](Apple/Shared), with the platform UI in [Mac](Mac).
+
+## Build for iPhone and iPad
 
 Install a stable Rust toolchain with rustup. On an Apple silicon Mac, these
 commands install the iPhone and Simulator targets and generate the Xcode project.
@@ -85,6 +116,23 @@ Run the Rust unit tests with `cargo test --locked --manifest-path rust/afar/Carg
 `localhost:5902`. It runs the unit, session and URL-opening UI suites on a booted simulator.
 Running tests directly in Xcode skips the cases that require those servers.
 
+### macOS UI tests
+
+A Debug build can also connect to the local test desktop at `127.0.0.1:5903`.
+Release builds require the confirmed tailnet route. Run the Mac UI suite against
+the fixture to exercise login, rendering, typing, dragging, right-clicking,
+scrolling and disconnect.
+
+```sh
+docker compose -f e2e/compose.yml up -d --build --wait
+. e2e/test.env
+TEST_RUNNER_VNC_E2E_CONTROL_PORT=5903 \
+TEST_RUNNER_VNC_E2E_ARD_USERNAME="$ARD_USERNAME" \
+TEST_RUNNER_VNC_E2E_ARD_PASSWORD="$ARD_PASSWORD" \
+  xcodebuild test -project AfarMac.xcodeproj -scheme AfarMac \
+    -destination 'platform=macOS' -parallel-testing-enabled NO
+```
+
 ### Local interactive desktop
 
 Run `docker compose -f e2e/compose.yml up -d --build --wait`. The iOS simulator
@@ -93,6 +141,13 @@ account login in `e2e/test.env`. The fixture performs the type 30 handshake and
 bridges the authenticated stream to x11vnc. Port 5901 serves
 the same display with a classic VNC password. Both ports are published on host
 loopback. Use `docker compose -f e2e/compose.yml down` to stop the desktop.
+
+The macOS and iOS Rust clients both exercise the Linux desktop through the
+Apple type 30 bridge on port 5903. Direct password-only x11vnc on port 5901
+is covered by the iOS RoyalVNCKit client. The Rust fixture suite also opens
+two servers at once and checks that the second session receives a screen
+update after the first disconnects. The Mac app presents one session per window
+and currently opens a single desktop window.
 
 To try the simulator acceptance scenario manually, type `afar-input-check` in
 the remote terminal. Click the masked field, type the sample shown on screen,

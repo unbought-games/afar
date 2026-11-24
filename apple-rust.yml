@@ -1,0 +1,24 @@
+targetTemplates:
+  AfarRust:
+    preBuildScripts:
+      - name: Build Afar Rust library
+        path: scripts/build-rust-apple.sh
+        inputFiles:
+          - $(SRCROOT)/scripts/build-rust-apple.sh
+          - $(SRCROOT)/rust/afar/Cargo.toml
+          - $(SRCROOT)/rust/afar/Cargo.lock
+          - $(SRCROOT)/rust/afar/src/lib.rs
+          - $(SRCROOT)/rust/afar/src/ffi.rs
+          - $(SRCROOT)/rust/afar/src/watch/ard.rs
+          - $(SRCROOT)/rust/afar/src/watch/desktop.rs
+          - $(SRCROOT)/rust/afar/src/watch/ffi.rs
+          - $(SRCROOT)/rust/afar/src/watch/input.rs
+          - $(SRCROOT)/rust/afar/src/watch/mod.rs
+          - $(SRCROOT)/rust/afar/src/watch/route.rs
+        outputFiles:
+          - $(BUILT_PRODUCTS_DIR)/libafar.a
+    settings:
+      base:
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/rust/afar/include"
+        OTHER_LDFLAGS: "$(inherited) -lafar"
