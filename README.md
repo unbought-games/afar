@@ -2,7 +2,7 @@
 
 Afar is a native screen sharing client for Mac, iPhone and iPad. The Mac app
 uses the [Afar Rust library](rust/afar/src/lib.rs) for endpoint parsing, login,
-display updates and input. On iOS the Control Mac and Watch Desktop actions
+display updates and input. On iOS the Control Desktop and Watch Desktop actions
 use the same library. The iOS Connect action uses RoyalVNCKit for other VNC servers.
 
 ## Use Afar on macOS
@@ -28,7 +28,7 @@ fragments are rejected (a single trailing slash is accepted).
 ## Watch a Mac on your tailnet
 
 Enable Screen Sharing on the Mac and connect both devices to Tailscale. Enter the
-Mac’s MagicDNS name or tailnet IP in Afar and tap **Control Mac**. At **Confirm
+Mac’s MagicDNS name or tailnet IP in Afar and tap **Control Desktop**. At **Confirm
 Mac**, compare the peer address with that Mac’s address in Tailscale, then use a
 Mac account allowed to control the screen. Drag one finger to move the pointer,
 tap to click, and use the keyboard button to type into the focused remote field.
@@ -118,7 +118,7 @@ Running tests directly in Xcode skips the cases that require those servers.
 
 ### macOS UI tests
 
-A Debug build can also connect to the local test desktop at `127.0.0.1:5903`.
+A Debug build can also connect to the local test desktop at `127.0.0.1:5901`.
 Release builds require the confirmed tailnet route. Run the Mac UI suite against
 the fixture to exercise login, rendering, typing, dragging, right-clicking,
 scrolling and disconnect.
@@ -126,28 +126,35 @@ scrolling and disconnect.
 ```sh
 docker compose -f e2e/compose.yml up -d --build --wait
 . e2e/test.env
-TEST_RUNNER_VNC_E2E_CONTROL_PORT=5903 \
-TEST_RUNNER_VNC_E2E_ARD_USERNAME="$ARD_USERNAME" \
-TEST_RUNNER_VNC_E2E_ARD_PASSWORD="$ARD_PASSWORD" \
+TEST_RUNNER_VNC_E2E_PORT=5901 \
+TEST_RUNNER_VNC_E2E_PASSWORD="$VNC_PASSWORD" \
   xcodebuild test -project AfarMac.xcodeproj -scheme AfarMac \
     -destination 'platform=macOS' -parallel-testing-enabled NO
 ```
 
 ### Local interactive desktop
 
-Run `docker compose -f e2e/compose.yml up -d --build --wait`. The iOS simulator
-can reach the Xvfb desktop and its terminal at `127.0.0.1:5903` with **Control Mac** using the fixture
-account login in `e2e/test.env`. The fixture performs the type 30 handshake and
-bridges the authenticated stream to x11vnc. Port 5901 serves
-the same display with a classic VNC password. Both ports are published on host
-loopback. Use `docker compose -f e2e/compose.yml down` to stop the desktop.
+Run `docker compose -f e2e/compose.yml up -d --build --wait`. Open
+`127.0.0.1:5901` in the iOS simulator or a Debug Mac build and choose control
+or view-only access. At **Confirm VNC desktop**, enter the fixture’s
+`VNC_PASSWORD` from `e2e/test.env`. Rust connects directly to x11vnc with RFB
+3.8 security type 2. Classic VNC accepts up to eight password bytes. The
+fixture publishes only on loopback. Use `docker compose -f e2e/compose.yml down`
+to stop the desktop.
 
-The macOS and iOS Rust clients both exercise the Linux desktop through the
-Apple type 30 bridge on port 5903. Direct password-only x11vnc on port 5901
-is covered by the iOS RoyalVNCKit client. The Rust fixture suite also opens
-two servers at once and checks that the second session receives a screen
-update after the first disconnects. The Mac app presents one session per window
-and currently opens a single desktop window.
+With the container running, this Rust test logs in directly and checks the
+desktop dimensions and pixels. It only needs the VNC fixture password.
+
+```sh
+. e2e/test.env
+VNC_PASSWORD="$VNC_PASSWORD" cargo test --locked --manifest-path rust/afar/Cargo.toml \
+  watch::fixture_tests::local_x11_desktop -- --exact --ignored
+```
+
+The separate Apple account fixtures on ports 5902 and 5904 exercise type 30
+login, incremental frames, and display-stall recovery. The Rust suite also
+opens the Linux and simulated Apple desktops concurrently and checks that the
+Apple session continues to receive updates after the Linux session closes.
 
 To try the simulator acceptance scenario manually, type `afar-input-check` in
 the remote terminal. Click the masked field, type the sample shown on screen,

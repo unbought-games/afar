@@ -7,15 +7,23 @@ struct WatchRequest: Identifiable {
     let endpoint: Endpoint
     let credentials: Credentials
     let control: Bool
+
+    func password(for method: DesktopLoginMethod, account: String, useInitial: Bool) -> String {
+        if method == .appleAccount && account.isEmpty { return "" }
+        let keyAccount = method == .vncPassword ? "" : account
+        if useInitial && credentials.username == keyAccount { return credentials.password }
+        return SavedPassword.load(for: endpoint, username: keyAccount) ?? ""
+    }
 }
 
 struct WatchDesktopView: View {
     let request: WatchRequest
     let finish: (String?) -> Void
     @State private var username: String
-    @State private var password: String
+    @State private var password = ""
     @State private var connection: RustDesktopConnection?
     @State private var status = AFAR_CONNECTING
+    @State private var loginMethod: DesktopLoginMethod?
     @State private var peer = ""
     @State private var controls: RustDesktopSession?
     @State private var lostConnection: String?
@@ -27,7 +35,6 @@ struct WatchDesktopView: View {
         self.request = request
         self.finish = finish
         _username = State(initialValue: request.credentials.username)
-        _password = State(initialValue: request.credentials.password)
     }
 
     private var account: String { username.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -38,7 +45,7 @@ struct WatchDesktopView: View {
             return "Sign in to the desktop running on this simulator’s Mac."
         }
         #endif
-        return "Check that Tailscale is connected and this address belongs to your Mac before signing in."
+        return "Check that Tailscale is connected and this address belongs to your remote desktop before signing in."
     }
 
     var body: some View {
@@ -48,7 +55,7 @@ struct WatchDesktopView: View {
                     Text("Connection lost").font(.title2.bold())
                     Text(lostConnection).multilineTextAlignment(.center)
                     Button("Reconnect") {
-                        password = SavedPassword.load(for: request.endpoint, username: account) ?? ""
+                        password = ""
                         self.lostConnection = nil
                         attempt = UUID()
                     }
@@ -70,7 +77,7 @@ struct WatchDesktopView: View {
                 if status == AFAR_CHECKING {
                     VStack(spacing: 12) {
                         ProgressView("Checking connection…")
-                        Text("Waiting for the Mac to respond.").font(.footnote)
+                        Text("Waiting for the remote desktop to respond.").font(.footnote)
                         Button("Disconnect") { finish(nil) }
                     }
                     .padding()
@@ -92,19 +99,21 @@ struct WatchDesktopView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(.black)
                 Text("View only · \(request.endpoint.host)").font(.footnote)
-            } else if status == AFAR_CONFIRM_PEER {
-                Text("Confirm Mac").font(.title2.bold())
+            } else if status == AFAR_CONFIRM_PEER, let loginMethod {
+                Text(loginMethod.title).font(.title2.bold())
                 Text(request.endpoint.host)
                 Text(peer).monospaced().textSelection(.enabled)
                 Text(confirmationHint)
                     .multilineTextAlignment(.center)
-                TextField("Mac username", text: $username)
-                    .textContentType(.username)
-                    .onChange(of: account) { password = SavedPassword.load(for: request.endpoint, username: account) ?? "" }
-                SecureField("Mac password", text: $password).textContentType(.password)
+                DesktopLoginFields(method: loginMethod, username: $username, password: $password)
+                    .onChange(of: account) {
+                        if loginMethod == .appleAccount {
+                            password = request.password(for: loginMethod, account: account, useInitial: false)
+                        }
+                    }
                 Button("Sign In", action: confirm)
                     .buttonStyle(.borderedProminent)
-                    .disabled(account.isEmpty || password.isEmpty)
+                    .disabled(!loginMethod.accepts(username: account, password: password))
             } else {
                 ProgressView(status == AFAR_WAITING_FRAME ? "Waiting for the desktop…" :
                              status == AFAR_AUTHENTICATING ? "Signing in…" : "Connecting to \(request.endpoint.host)…")
@@ -118,13 +127,11 @@ struct WatchDesktopView: View {
     }
 
     private func confirm() {
-        guard let connection else { return }
-        guard !account.utf8.contains(0), !password.utf8.contains(0) else {
-            finish("Mac credentials cannot contain a null character.")
-            return
-        }
-        if connection.confirm(username: account, password: password) {
+        guard let connection, let loginMethod else { return }
+        if connection.confirm(loginMethod, username: account, password: password) {
             status = AFAR_AUTHENTICATING
+        } else {
+            finish("Couldn’t submit the login. Check your credentials and reconnect.")
         }
     }
 
@@ -151,10 +158,14 @@ struct WatchDesktopView: View {
         var receivedScreen = false
         await session.observe { update in
             switch update {
+            case let .login(address, method):
+                peer = address
+                password = request.password(for: method, account: account, useInitial: loginMethod == nil)
+                loginMethod = method
+                status = AFAR_CONFIRM_PEER
             case let .status(code, detail):
                 status = code
                 switch code {
-                case AFAR_CONFIRM_PEER: peer = detail
                 case AFAR_CHECKING: Self.log.notice("Desktop reply overdue; pausing input")
                 case AFAR_LIVE where receivedScreen: Self.log.notice("Desktop replies resumed")
                 case AFAR_LIVE: Self.log.info("Rust desktop is live")
@@ -167,8 +178,8 @@ struct WatchDesktopView: View {
             case let .frame(image):
                 if !receivedScreen {
                     receivedScreen = true
-                    UserDefaults.standard.set(account, forKey: "username")
-                    SavedPassword.save(password, for: request.endpoint, username: account)
+                    if loginMethod == .appleAccount { UserDefaults.standard.set(account, forKey: "username") }
+                    SavedPassword.save(password, for: request.endpoint, username: loginMethod == .vncPassword ? "" : account)
                     password = ""
                 }
                 if request.control {

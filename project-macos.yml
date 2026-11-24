@@ -20,7 +20,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: Mac/Info.plist
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Connects to the Mac you choose for screen sharing.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Connects to the desktop you choose for screen sharing.
         ENABLE_APP_SANDBOX: YES
         ENABLE_OUTGOING_NETWORK_CONNECTIONS: YES
   AfarMacUITests:

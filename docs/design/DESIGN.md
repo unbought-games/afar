@@ -134,6 +134,10 @@ Treat four things separately: transport confidentiality, peer identity, user aut
 
 An encrypted gateway connection authenticates the gateway; it does not automatically authenticate or encrypt the gateway-to-host leg. A caller-supplied stream is not automatically trusted. Its provider must supply an explicit protection/identity attestation, marked as caller asserted where Afar cannot verify it.
 
+The current [RFB authentication module](../../rust/afar/src/rfb/auth/mod.rs) selects one allowed method on the admitted stream. Its pending challenge owns the wire state. The session exposes the peer address and selected login method for confirmation, and accepts a matching response once. The Apple clients explicitly allow classic VNC and prefer Apple account login when both are offered. A failed handshake terminates that attempt. The original Rust and C start functions retain their Apple-only policy.
+
+Additional RFB methods belong in this negotiation layer. The VNC challenge response can also be used inside a future VeNCrypt subtype after the required TLS upgrade and trust checks. Route admission, desktop decoding and native credential storage have separate owners.
+
 ### Policy
 
 - Default to verified identity and encrypted desktop traffic before credentials or session data are sent.

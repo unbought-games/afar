@@ -6,6 +6,7 @@ import CoreGraphics
 final class RustDesktopConnection: Identifiable {
     enum Update {
         case status(Int, String)
+        case login(peer: String, method: DesktopLoginMethod)
         case frame(CGImage)
     }
 
@@ -18,15 +19,21 @@ final class RustDesktopConnection: Identifiable {
     private var handle: Handle?
 
     init?(endpoint: Endpoint, control: Bool) {
-        guard let pointer = afar_desktop_start(endpoint.host, endpoint.port, control) else { return nil }
+        guard let pointer = afar_desktop_start_with_auth(endpoint.host, endpoint.port, control, Int32(AFAR_AUTH_PREFER_APPLE_ALLOW_VNC_PASSWORD)) else { return nil }
         handle = Handle(pointer)
     }
 
     func close() { handle = nil }
 
-    func confirm(username: String, password: String) -> Bool {
-        guard let handle, !username.utf8.contains(0), !password.utf8.contains(0) else { return false }
-        return afar_watch_confirm(handle.pointer, username, password)
+    func confirm(_ method: DesktopLoginMethod, username: String, password: String) -> Bool {
+        guard let handle, !password.utf8.contains(0) else { return false }
+        switch method {
+        case .appleAccount:
+            guard !username.utf8.contains(0) else { return false }
+            return afar_watch_confirm(handle.pointer, username, password)
+        case .vncPassword:
+            return afar_watch_confirm_vnc_password(handle.pointer, password)
+        }
     }
 
     func releaseInput() {
@@ -50,7 +57,19 @@ final class RustDesktopConnection: Identifiable {
             let status = Int(afar_watch_status(pointer, &detail, detail.count))
             if previous != status {
                 let message = detail.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-                update(.status(status, message))
+                if status == AFAR_CONFIRM_PEER {
+                    let method: DesktopLoginMethod
+                    switch Int(afar_desktop_login_method(pointer)) {
+                    case AFAR_LOGIN_APPLE_ACCOUNT: method = .appleAccount
+                    case AFAR_LOGIN_VNC_PASSWORD: method = .vncPassword
+                    default:
+                        update(.status(AFAR_CLOSED, "This sign-in method is unavailable."))
+                        return
+                    }
+                    update(.login(peer: message, method: method))
+                } else {
+                    update(.status(status, message))
+                }
                 previous = status
             }
             guard handle != nil, status != AFAR_CLOSED else { return }
@@ -58,7 +77,7 @@ final class RustDesktopConnection: Identifiable {
                 let frame = afar_watch_take_frame(pointer)
                 if frame.pixels != nil {
                     guard let image = Self.image(frame) else {
-                        update(.status(AFAR_CLOSED, "Couldn’t display the Mac’s screen."))
+                        update(.status(AFAR_CLOSED, "Couldn’t display the remote screen."))
                         return
                     }
                     update(.frame(image))

@@ -4,7 +4,7 @@ Decision updated November 22, 2026: prioritize deeper Mac support through Apple'
 
 The product target is a Mac desktop with a phone-sized remote display, including portrait and HiDPI modes as described by idea #41 in the local feature ranking. The Mac configures the remote display geometry.
 
-Afar’s Rust Watch Desktop mode negotiated type 30 with the tailnet Mac mini and displayed its console login screen on a physical iPhone Duo. Control Mac uses the same Rust session with RFB input. Connect still uses RoyalVNCKit. The simulator exercises Control Mac against a local X11 desktop with a type 30 login fixture. The [type 30 fixture](../../e2e/ard_server.py) also exercises incremental Raw updates. Its trackpad already sends ordinary horizontal and vertical VNC wheel events. This design covers the proposed Apple-specific authentication, display, media, and protected input paths. [Current app baseline](README.md#current-app-baseline)
+Afar’s Rust Watch Desktop mode negotiated type 30 with the tailnet Mac mini and displayed its console login screen on a physical iPhone Duo. Control Desktop uses the same Rust session with RFB input. Connect still uses RoyalVNCKit. The simulator also exercises Control Desktop directly against a password-only X11 server. The [type 30 fixture](../../e2e/ard_server.py) also exercises incremental Raw updates. Its trackpad already sends ordinary horizontal and vertical VNC wheel events. This design covers the proposed Apple-specific authentication, display, media, and protected input paths. [Current app baseline](README.md#current-app-baseline)
 
 ## Locked-console reliability on macOS 26.3.1(a)
 

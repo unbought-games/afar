@@ -9,8 +9,7 @@ use crypto_bigint::{
 };
 use md5::{Digest, Md5};
 use std::io;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use zeroize::{Zeroize, Zeroizing};
 
 // RFC 2409 group 2, as offered by the target Mac. Accept only this known
@@ -22,24 +21,7 @@ impl_modulus!(
 );
 type Element = Residue<MacGroup, { U1024::LIMBS }>;
 
-pub(super) async fn challenge(socket: &mut TcpStream) -> io::Result<U1024> {
-    let mut banner = [0; 12];
-    socket.read_exact(&mut banner).await?;
-    if banner != *b"RFB 003.889\n" && banner != *b"RFB 003.008\n" {
-        return Err(io::Error::other(
-            "This host does not offer a supported Mac Screen Sharing version.",
-        ));
-    }
-    socket.write_all(b"RFB 003.008\n").await?;
-    let count = socket.read_u8().await? as usize;
-    let mut offers = vec![0; count];
-    socket.read_exact(&mut offers).await?;
-    if !offers.contains(&30) {
-        return Err(io::Error::other(
-            "This host does not offer Apple type 30 login.",
-        ));
-    }
-    socket.write_u8(30).await?;
+pub(super) async fn challenge(socket: &mut (impl AsyncRead + Unpin)) -> io::Result<U1024> {
     if socket.read_u16().await? != 2 || socket.read_u16().await? != 128 {
         return Err(io::Error::other("Unsupported Mac login key parameters."));
     }
@@ -57,8 +39,8 @@ pub(super) async fn challenge(socket: &mut TcpStream) -> io::Result<U1024> {
     Ok(peer)
 }
 
-pub(super) async fn login(
-    socket: &mut TcpStream,
+pub(super) async fn respond(
+    socket: &mut (impl AsyncWrite + Unpin),
     peer: U1024,
     credentials: Credentials,
 ) -> io::Result<()> {
@@ -97,10 +79,5 @@ pub(super) async fn login(
     }
     socket.write_all(payload.as_ref()).await?;
     socket.write_all(&public).await?;
-    if socket.read_u32().await? != 0 {
-        return Err(io::Error::other(
-            "Mac login was rejected. Check the account, password, and Screen Sharing access.",
-        ));
-    }
     Ok(())
 }

@@ -1,5 +1,6 @@
-//! View or control an existing Mac Screen Sharing console over a confirmed tailnet route.
-mod ard;
+//! View or control an RFB desktop over a confirmed tailnet route.
+use crate::rfb::auth;
+pub use auth::{AuthPolicy, Credentials, LoginMethod, LoginResponse};
 mod desktop;
 mod ffi;
 mod input;
@@ -14,11 +15,10 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{Notify, oneshot};
-use zeroize::Zeroizing;
-
-pub struct Credentials {
-    pub username: String,
-    pub password: Zeroizing<String>,
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LoginPrompt {
+    pub peer: std::net::SocketAddr,
+    pub method: LoginMethod,
 }
 pub struct Frame {
     pub width: u16,
@@ -28,7 +28,7 @@ pub struct Frame {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Status {
     Connecting,
-    ConfirmPeer(String),
+    ConfirmPeer(LoginPrompt),
     Authenticating,
     WaitingForScreen,
     Live,
@@ -68,12 +68,17 @@ impl Shared {
 async fn deadline<T>(f: impl Future<Output = io::Result<T>>) -> io::Result<T> {
     tokio::time::timeout(Duration::from_secs(30), f)
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Mac connection timed out."))?
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Screen sharing connection timed out.",
+            )
+        })?
 }
 
 pub struct WatchSession {
     shared: Arc<Shared>,
-    login: Option<oneshot::Sender<Credentials>>,
+    login: Option<oneshot::Sender<LoginResponse>>,
     cancel: Option<oneshot::Sender<()>>,
 }
 
@@ -83,6 +88,14 @@ impl WatchSession {
     }
 
     pub fn start_with_control(endpoint: Endpoint, control: bool) -> io::Result<Self> {
+        Self::start_with_auth(endpoint, control, AuthPolicy::AppleAccountOnly)
+    }
+
+    pub fn start_with_auth(
+        endpoint: Endpoint,
+        control: bool,
+        policy: AuthPolicy,
+    ) -> io::Result<Self> {
         let shared = Arc::new(Shared {
             input: input::Queue::default(),
             control,
@@ -106,7 +119,7 @@ impl WatchSession {
                         let socket = tokio::select! {
                             biased;
                             _ = &mut stop => return Ok(()),
-                            result = authenticate(endpoint, answer, worker.clone()) => result?,
+                            result = authenticate(endpoint, policy, answer, worker.clone()) => result?,
                         };
                         desktop::watch(socket, worker.clone(), stop).await
                     })
@@ -125,8 +138,12 @@ impl WatchSession {
         self.shared.state.lock().unwrap().status.clone()
     }
     pub fn confirm(&mut self, credentials: Credentials) -> bool {
+        self.confirm_login(LoginResponse::AppleAccount(credentials))
+    }
+
+    pub fn confirm_login(&mut self, credentials: LoginResponse) -> bool {
         self.cancel.is_some()
-            && matches!(self.status(), Status::ConfirmPeer(_))
+            && matches!(self.status(), Status::ConfirmPeer(prompt) if prompt.method == credentials.method())
             && self
                 .login
                 .take()
@@ -165,17 +182,21 @@ impl Drop for WatchSession {
 
 async fn authenticate(
     endpoint: Endpoint,
-    answer: oneshot::Receiver<Credentials>,
+    policy: AuthPolicy,
+    answer: oneshot::Receiver<LoginResponse>,
     shared: Arc<Shared>,
 ) -> io::Result<tokio::net::TcpStream> {
     let mut socket = deadline(route::connect(&endpoint.host, endpoint.port)).await?;
     socket.set_nodelay(true)?;
     let peer = socket.peer_addr()?;
-    let key = deadline(ard::challenge(&mut socket)).await?;
-    shared.set(Status::ConfirmPeer(peer.to_string()));
+    let challenge = deadline(auth::negotiate(&mut socket, policy)).await?;
+    shared.set(Status::ConfirmPeer(LoginPrompt {
+        peer,
+        method: challenge.method(),
+    }));
     let credentials = answer.await.map_err(|_| io::Error::other("Canceled."))?;
     shared.set(Status::Authenticating);
-    deadline(ard::login(&mut socket, key, credentials)).await?;
+    deadline(challenge.answer(&mut socket, credentials)).await?;
     shared.set(Status::WaitingForScreen);
     Ok(socket)
 }
@@ -227,7 +248,7 @@ mod tests {
         })
         .unwrap();
         let closed = until(&s, |s| matches!(s, Status::Closed(_)));
-        assert!(matches!(closed, Status::Closed(s) if s.contains("type 30")));
+        assert!(matches!(closed, Status::Closed(s) if s.contains("no sign-in method")));
         peer.join().unwrap();
     }
 
@@ -269,6 +290,7 @@ mod tests {
 mod fixture_tests {
     use super::*;
     use std::{env, thread, time::Instant};
+    use zeroize::Zeroizing;
 
     fn wait<T>(mut poll: impl FnMut() -> Option<T>) -> T {
         let limit = Instant::now() + Duration::from_secs(6);
@@ -293,15 +315,54 @@ mod fixture_tests {
         });
     }
 
+    fn fixture_session(address: &str, credentials: LoginResponse) -> WatchSession {
+        let mut session = WatchSession::start_with_auth(
+            Endpoint::parse(address).unwrap(),
+            false,
+            AuthPolicy::PreferAppleAllowVncPassword,
+        )
+        .unwrap();
+        let prompt = wait(|| match session.status() {
+            Status::ConfirmPeer(prompt) => Some(prompt),
+            Status::Closed(reason) => panic!("fixture closed before login: {reason}"),
+            _ => None,
+        });
+        assert_eq!(prompt.method, credentials.method());
+        assert_eq!(prompt.peer.to_string(), address);
+        if prompt.method == LoginMethod::VncPassword {
+            assert!(!session.confirm(Credentials {
+                username: "account".into(),
+                password: Zeroizing::new("unused".into())
+            }));
+        }
+        assert!(session.confirm_login(credentials));
+        session
+    }
+
+    fn x11_login() -> LoginResponse {
+        LoginResponse::VncPassword(Zeroizing::new(env::var("VNC_PASSWORD").unwrap()))
+    }
+
+    #[test]
+    #[ignore = "requires the Docker x11vnc desktop"]
+    fn x11_rejects_wrong_password() {
+        let session = fixture_session(
+            "127.0.0.1:5901",
+            LoginResponse::VncPassword(Zeroizing::new("wrong".into())),
+        );
+        wait(|| match session.status() {
+            Status::Closed(reason) => {
+                assert!(reason.contains("rejected"), "{reason}");
+                Some(())
+            }
+            _ => None,
+        });
+    }
+
     #[test]
     #[ignore = "requires the Docker x11vnc desktop"]
     fn local_x11_desktop() {
-        let mut session = WatchSession::start(Endpoint::parse("127.0.0.1:5903").unwrap()).unwrap();
-        wait(|| matches!(session.status(), Status::ConfirmPeer(_)).then_some(()));
-        assert!(session.confirm(Credentials {
-            username: env::var("ARD_USERNAME").unwrap(),
-            password: Zeroizing::new(env::var("ARD_PASSWORD").unwrap()),
-        }));
+        let mut session = fixture_session("127.0.0.1:5901", x11_login());
         let frame = wait(|| {
             assert!(
                 !matches!(session.status(), Status::Closed(_)),
@@ -322,18 +383,15 @@ mod fixture_tests {
     #[test]
     #[ignore = "requires both the type 30 fixture and the Docker X11 desktop"]
     fn two_servers_have_independent_sessions() {
-        let connect = |address| {
-            let mut session = WatchSession::start(Endpoint::parse(address).unwrap()).unwrap();
-            wait(|| matches!(session.status(), Status::ConfirmPeer(_)).then_some(()));
-            assert!(session.confirm(Credentials {
+        let mut x11 = fixture_session("127.0.0.1:5901", x11_login());
+        let x11_frame = wait(|| x11.take_frame());
+        let simulated_mac = fixture_session(
+            "127.0.0.1:5902",
+            LoginResponse::AppleAccount(Credentials {
                 username: env::var("ARD_USERNAME").unwrap(),
                 password: Zeroizing::new(env::var("ARD_PASSWORD").unwrap()),
-            }));
-            session
-        };
-        let mut x11 = connect("127.0.0.1:5903");
-        let x11_frame = wait(|| x11.take_frame());
-        let simulated_mac = connect("127.0.0.1:5902");
+            }),
+        );
         wait(|| matches!(simulated_mac.status(), Status::Live).then_some(()));
         assert_eq!((x11_frame.width, x11_frame.height), (1024, 768));
         assert!(matches!(x11.status(), Status::Live));

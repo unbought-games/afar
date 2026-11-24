@@ -9,7 +9,10 @@ targetTemplates:
           - $(SRCROOT)/rust/afar/Cargo.lock
           - $(SRCROOT)/rust/afar/src/lib.rs
           - $(SRCROOT)/rust/afar/src/ffi.rs
-          - $(SRCROOT)/rust/afar/src/watch/ard.rs
+          - $(SRCROOT)/rust/afar/src/rfb/mod.rs
+          - $(SRCROOT)/rust/afar/src/rfb/auth/mod.rs
+          - $(SRCROOT)/rust/afar/src/rfb/auth/ard.rs
+          - $(SRCROOT)/rust/afar/src/rfb/auth/vnc.rs
           - $(SRCROOT)/rust/afar/src/watch/desktop.rs
           - $(SRCROOT)/rust/afar/src/watch/ffi.rs
           - $(SRCROOT)/rust/afar/src/watch/input.rs

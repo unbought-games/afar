@@ -51,7 +51,7 @@ final class WatchDesktopTests: XCTestCase {
 
     func testControlLocalDesktop() async throws {
         let env = ProcessInfo.processInfo.environment
-        guard let port = env["VNC_E2E_CONTROL_PORT"] else { throw XCTSkip("Requires the local X11 desktop.") }
+        guard let port = env["VNC_E2E_PORT"] else { throw XCTSkip("Requires the local X11 desktop.") }
         let app = XCUIApplication()
         app.launch()
         app.terminate()
@@ -59,8 +59,15 @@ final class WatchDesktopTests: XCTestCase {
         let control = app.buttons["review-control-mac"]
         XCTAssertTrue(control.waitForExistence(timeout: 10))
         control.tap()
-        XCTAssertTrue(app.staticTexts["Confirm Mac"].waitForExistence(timeout: 10))
-        try signIn(app, env: env)
+        XCTAssertTrue(app.staticTexts["Confirm VNC desktop"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.textFields["Mac username"].exists)
+        let secret = app.secureTextFields["VNC password"]
+        let value = secret.value as? String
+        if value == nil || value == "" || value == secret.placeholderValue {
+            secret.tap()
+            secret.typeText(try XCTUnwrap(env["VNC_E2E_PASSWORD"]))
+        }
+        app.buttons["Sign In"].tap()
         let surface = app.descendants(matching: .any)["Remote desktop"]
         XCTAssertTrue(surface.waitForExistence(timeout: 15))
         dismissFixturePasswordPrompt(in: app)
@@ -117,7 +124,7 @@ final class WatchDesktopTests: XCTestCase {
         let keyboard = app.buttons["Show Keyboard"]
         XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
         dismissFixturePasswordPrompt(in: app)
-        let waiting = app.staticTexts["Waiting for the Mac to respond."]
+        let waiting = app.staticTexts["Waiting for the remote desktop to respond."]
         XCTAssertTrue(waiting.waitForExistence(timeout: 15))
         XCTAssertFalse(keyboard.exists && keyboard.isEnabled)
         let recovered = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: waiting)
@@ -125,7 +132,7 @@ final class WatchDesktopTests: XCTestCase {
         XCTAssertTrue(keyboard.isEnabled)
         XCTAssertTrue(waiting.waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["Connection lost"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["The Mac stopped responding."].exists)
+        XCTAssertTrue(app.staticTexts["The remote desktop stopped responding."].exists)
         XCTAssertFalse(keyboard.exists)
         app.buttons["Reconnect"].tap()
         XCTAssertTrue(app.staticTexts["Confirm Mac"].waitForExistence(timeout: 10))

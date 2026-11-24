@@ -1,8 +1,9 @@
-//! Portable VNC endpoint parsing and Mac desktop sessions for Afar clients.
+//! Portable VNC endpoint parsing and RFB desktop sessions for Afar clients.
 use std::net::Ipv6Addr;
 use url::Host;
 
 mod ffi;
+mod rfb;
 
 const MAX_ADDRESS_BYTES: usize = 4096;
 

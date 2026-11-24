@@ -21,6 +21,12 @@ enum { AFAR_CONNECTING, AFAR_CONFIRM_PEER, AFAR_AUTHENTICATING, AFAR_WAITING_FRA
 typedef struct { uint16_t width, height; uint8_t *pixels; size_t length; } AfarFrame;
 AfarWatch *afar_watch_start(const char *host, uint16_t port);
 int32_t afar_watch_status(const AfarWatch *, char *detail, size_t capacity);
+// AFAR_CONFIRM_PEER detail is the socket peer address. Query the pending
+// method before prompting; unknown methods should stop the attempt.
+enum { AFAR_LOGIN_UNAVAILABLE = 0, AFAR_LOGIN_VNC_PASSWORD = 2, AFAR_LOGIN_APPLE_ACCOUNT = 30 };
+int32_t afar_desktop_login_method(const AfarWatch *);
+// Confirmation answers only the indicated challenge. A mismatch leaves it pending.
+bool afar_watch_confirm_vnc_password(AfarWatch *, const char *password);
 bool afar_watch_confirm(AfarWatch *, const char *username, const char *password);
 AfarFrame afar_watch_take_frame(const AfarWatch *);
 void afar_watch_free_frame(AfarFrame);
@@ -31,6 +37,9 @@ void afar_watch_free(AfarWatch *);
 // Keys use standard X11 keysyms. Release held input on focus loss.
 // A false return means the event was not accepted (state, value or queue limit).
 AfarWatch *afar_desktop_start(const char *host, uint16_t port, bool control);
+// Original start functions accept Apple account login only.
+enum { AFAR_AUTH_APPLE_ACCOUNT_ONLY, AFAR_AUTH_PREFER_APPLE_ALLOW_VNC_PASSWORD };
+AfarWatch *afar_desktop_start_with_auth(const char *host, uint16_t port, bool control, int32_t policy);
 bool afar_desktop_move(const AfarWatch *, uint16_t x, uint16_t y);
 bool afar_desktop_button(const AfarWatch *, uint16_t x, uint16_t y, uint8_t button, bool down);
 bool afar_desktop_key(const AfarWatch *, uint32_t keysym, bool down);

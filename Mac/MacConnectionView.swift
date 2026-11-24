@@ -9,6 +9,7 @@ struct MacConnectionView: View {
     @State private var connection: RustDesktopConnection?
     @State private var status = AFAR_CONNECTING
     @State private var peer = ""
+    @State private var loginMethod: DesktopLoginMethod?
     @State private var username = ""
     @State private var password = ""
     @State private var image: CGImage?
@@ -32,11 +33,11 @@ struct MacConnectionView: View {
                         Image(nsImage: NSApplication.shared.applicationIconImage)
                             .resizable().frame(width: 64, height: 64)
                             .accessibilityHidden(true)
-                        Text("Connect to a Mac").font(.largeTitle.bold())
-                        Text("Enter the Tailscale address of a Mac with Screen Sharing enabled.")
+                        Text("Connect to a desktop").font(.largeTitle.bold())
+                        Text("Enter the Tailscale address of your screen sharing server.")
                             .foregroundStyle(.secondary)
-                        TextField("Mac address", text: $address, prompt: Text("mini.example.ts.net"))
-                            .accessibilityLabel("Mac address")
+                        TextField("Desktop address", text: $address, prompt: Text("mini.example.ts.net"))
+                            .accessibilityLabel("Desktop address")
                         Picker("Access", selection: $control) {
                             Text("Control").tag(true)
                             Text("View only").tag(false)
@@ -48,19 +49,18 @@ struct MacConnectionView: View {
                         Button("Connect", action: connect)
                             .keyboardShortcut(.defaultAction)
                             .disabled(address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    } else if status == AFAR_CONFIRM_PEER {
-                        Text("Confirm Mac").font(.largeTitle.bold())
+                    } else if status == AFAR_CONFIRM_PEER, let loginMethod {
+                        Text(loginMethod.title).font(.largeTitle.bold())
                         Text(endpoint?.address ?? "").font(.headline)
                         Text(peer).monospaced().textSelection(.enabled)
                         Text(peer.hasPrefix("127.") || peer.hasPrefix("[::1]:")
                              ? "Sign in to the screen sharing server on this computer."
-                             : "Match this address with your Mac in Tailscale before signing in.")
+                             : "Match this address with your remote desktop in Tailscale before signing in.")
                             .foregroundStyle(.secondary)
-                        TextField("Mac username", text: $username)
-                        SecureField("Mac password", text: $password)
+                        DesktopLoginFields(method: loginMethod, username: $username, password: $password)
                         Button("Sign In", action: signIn)
                             .keyboardShortcut(.defaultAction)
-                            .disabled(account.isEmpty || password.isEmpty)
+                            .disabled(!loginMethod.accepts(username: account, password: password))
                     } else {
                         ProgressView(progressLabel).frame(maxWidth: .infinity)
                     }
@@ -87,9 +87,12 @@ struct MacConnectionView: View {
             guard let active = connection else { return }
             await active.observe { update in
                 switch update {
+                case let .login(address, method):
+                    peer = address
+                    loginMethod = method
+                    status = AFAR_CONFIRM_PEER
                 case let .status(code, detail):
                     status = code
-                    if code == AFAR_CONFIRM_PEER { peer = detail }
                     if code == AFAR_CLOSED {
                         stop(error: detail.isEmpty ? "The screen sharing connection closed." : detail)
                     }
@@ -126,7 +129,7 @@ struct MacConnectionView: View {
     }
 
     private func signIn() {
-        guard connection?.confirm(username: account, password: password) == true else {
+        guard let loginMethod, connection?.confirm(loginMethod, username: account, password: password) == true else {
             stop(error: "Couldn’t submit the login. Reconnect and check your credentials.")
             return
         }
@@ -140,6 +143,7 @@ struct MacConnectionView: View {
         endpoint = nil
         password = ""
         peer = ""
+        loginMethod = nil
         image = nil
         status = AFAR_CONNECTING
         self.error = error

@@ -58,7 +58,7 @@ impl Desktop {
     ) -> io::Result<bool> {
         let stride = usize::from(self.width);
         if w == 0 || h == 0 || x + w > stride || y + h > usize::from(self.height) {
-            return Err(io::Error::other("Invalid rectangle in Mac screen update."));
+            return Err(io::Error::other("Invalid rectangle in screen update."));
         }
         if w == 1 && h == 1 {
             // Idle probes on a static desktop should not copy and redraw the entire screen.
@@ -117,7 +117,7 @@ async fn set_encodings(writer: &mut (impl AsyncWrite + Unpin)) -> io::Result<()>
 async fn skip_string(stream: &mut (impl AsyncRead + Unpin), max: usize) -> io::Result<()> {
     let n = stream.read_u32().await? as usize;
     if n > max {
-        return Err(io::Error::other("Mac sent too much metadata."));
+        return Err(io::Error::other("Server sent too much metadata."));
     }
     let mut scratch = [0; 2048];
     let mut left = n;
@@ -166,7 +166,7 @@ async fn update(
             }
             _ => {
                 return Err(io::Error::other(
-                    "Mac selected an unsupported screen encoding.",
+                    "Server selected an unsupported screen encoding.",
                 ));
             }
         }
@@ -336,7 +336,12 @@ async fn monitored_update<T>(
     shared.checking();
     let result = until_idle(recovery.as_mut(), activity, Duration::from_secs(15))
         .await
-        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "The Mac stopped responding."))?;
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "The remote desktop stopped responding.",
+            )
+        })?;
     if result.is_ok() {
         shared.state.lock().unwrap().status = super::Status::Live;
     }
@@ -364,7 +369,7 @@ async fn read_update(
                 })
                 .await?;
             }
-            _ => return Err(io::Error::other("Unsupported Mac screen message.")),
+            _ => return Err(io::Error::other("Unsupported screen sharing message.")),
         }
     }
 }

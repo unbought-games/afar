@@ -24,16 +24,16 @@ final class DesktopTests: XCTestCase {
         app.buttons["Cancel"].click()
     }
 
-    // Uses the same disposable X11 terminal and type 30 login as the iOS suite.
+    // Uses the same disposable password-only X11 terminal as the iOS suite.
     func testControlLocalDesktop() async throws {
         let fixture = try localDesktop()
         let app = XCUIApplication()
         app.launch()
         enterAddress(fixture.address, in: app)
-        XCTAssertTrue(app.staticTexts["Confirm Mac"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Confirm VNC desktop"].waitForExistence(timeout: 10))
         app.buttons["Cancel"].click()
         app.buttons["Connect"].click()
-        signIn(to: app, username: fixture.username, password: fixture.password)
+        signIn(to: app, password: fixture.password)
         let desktop = app.images["Remote desktop"]
         XCTAssertTrue(desktop.waitForExistence(timeout: 15))
         desktop.click()
@@ -50,7 +50,7 @@ final class DesktopTests: XCTestCase {
         try await waitForColor(0x22bb55, on: desktop)
         app.typeKey(.escape, modifierFlags: [])
         app.buttons["Disconnect"].click()
-        XCTAssertTrue(app.textFields["Mac address"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Desktop address"].waitForExistence(timeout: 5))
     }
 
     func testViewOnlyWindow() throws {
@@ -59,35 +59,33 @@ final class DesktopTests: XCTestCase {
         app.launch()
         app.radioButtons["View only"].click()
         enterAddress(fixture.address, in: app)
-        signIn(to: app, username: fixture.username, password: fixture.password)
+        signIn(to: app, password: fixture.password)
         XCTAssertTrue(app.images["Remote desktop"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["View only"].exists)
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(app.windows.firstMatch.waitForNonExistence(timeout: 5))
     }
 
-    private func localDesktop() throws -> (address: String, username: String, password: String) {
+    private func localDesktop() throws -> (address: String, password: String) {
         let env = ProcessInfo.processInfo.environment
-        guard let port = env["VNC_E2E_CONTROL_PORT"],
-              let username = env["VNC_E2E_ARD_USERNAME"], let password = env["VNC_E2E_ARD_PASSWORD"] else {
+        guard let port = env["VNC_E2E_PORT"],
+              let password = env["VNC_E2E_PASSWORD"] else {
             throw XCTSkip("Requires the local X11 desktop fixture.")
         }
-        return ("127.0.0.1:\(port)", username, password)
+        return ("127.0.0.1:\(port)", password)
     }
 
-    private func signIn(to app: XCUIApplication, username: String, password: String) {
-        let user = app.textFields["Mac username"]
-        XCTAssertTrue(user.waitForExistence(timeout: 10))
-        user.click()
-        user.typeText(username)
-        let secret = app.secureTextFields["Mac password"]
+    private func signIn(to app: XCUIApplication, password: String) {
+        let secret = app.secureTextFields["VNC password"]
+        XCTAssertTrue(secret.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.textFields["Mac username"].exists)
         secret.click()
         secret.typeText(password)
         app.buttons["Sign In"].click()
     }
 
     private func enterAddress(_ address: String, in app: XCUIApplication) {
-        let field = app.textFields["Mac address"]
+        let field = app.textFields["Desktop address"]
         field.click()
         field.typeKey("a", modifierFlags: .command)
         field.typeText(address)

@@ -13,8 +13,9 @@ fn tail_address(ip: IpAddr) -> bool {
 
 pub(super) async fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
     let addresses = tokio::net::lookup_host((host, port)).await?;
-    let mut last =
-        io::Error::other("Use your Mac’s Tailscale IP or MagicDNS name and enable Tailscale.");
+    let mut last = io::Error::other(
+        "Use the remote desktop’s Tailscale IP or MagicDNS name and enable Tailscale.",
+    );
     for address in addresses {
         #[cfg(any(
             test,

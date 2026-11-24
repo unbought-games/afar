@@ -15,11 +15,11 @@ stall_pid=$!
 trap 'kill "$fixture_pid" "$stall_pid" 2>/dev/null || true' EXIT
 
 cargo test --locked --manifest-path ../rust/afar/Cargo.toml
-cargo test --locked --manifest-path ../rust/afar/Cargo.toml watch::fixture_tests -- --ignored
+cargo test --locked --manifest-path ../rust/afar/Cargo.toml watch::fixture_tests -- --ignored --test-threads=1
 
 simulator=${SIMULATOR_UDID:-$(xcrun simctl list devices booted | grep -Eo '[0-9A-F-]{36}' | head -1)}
 
-TEST_RUNNER_VNC_E2E_STALL_PORT=5904 TEST_RUNNER_VNC_E2E_CONTROL_PORT=5903 TEST_RUNNER_VNC_E2E_PORT=5901 TEST_RUNNER_VNC_E2E_PASSWORD="$VNC_PASSWORD" \
+TEST_RUNNER_VNC_E2E_STALL_PORT=5904 TEST_RUNNER_VNC_E2E_PORT=5901 TEST_RUNNER_VNC_E2E_PASSWORD="$VNC_PASSWORD" \
   TEST_RUNNER_VNC_E2E_ARD_PORT=5902 \
   TEST_RUNNER_VNC_E2E_ARD_USERNAME="$ARD_USERNAME" TEST_RUNNER_VNC_E2E_ARD_PASSWORD="$ARD_PASSWORD" \
   xcodebuild test -project ../VNC.xcodeproj -scheme VNC \

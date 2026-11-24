@@ -3,6 +3,7 @@ use std::{
     ffi::{CStr, c_char},
     ptr,
 };
+use zeroize::Zeroizing;
 
 // Swift owns one opaque handle and serializes every call on its main actor.
 #[unsafe(no_mangle)]
@@ -16,18 +17,34 @@ unsafe extern "C" fn afar_desktop_start(
     port: u16,
     control: bool,
 ) -> *mut WatchSession {
+    unsafe { afar_desktop_start_with_auth(host, port, control, 0) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn afar_desktop_start_with_auth(
+    host: *const c_char,
+    port: u16,
+    control: bool,
+    policy: i32,
+) -> *mut WatchSession {
+    let policy = match policy {
+        0 => AuthPolicy::AppleAccountOnly,
+        1 => AuthPolicy::PreferAppleAllowVncPassword,
+        _ => return ptr::null_mut(),
+    };
     if host.is_null() || port == 0 {
         return ptr::null_mut();
     }
     let Ok(host) = unsafe { CStr::from_ptr(host) }.to_str() else {
         return ptr::null_mut();
     };
-    WatchSession::start_with_control(
+    WatchSession::start_with_auth(
         Endpoint {
             host: host.to_owned(),
             port,
         },
         control,
+        policy,
     )
     .map(|s| Box::into_raw(Box::new(s)))
     .unwrap_or(ptr::null_mut())
@@ -41,7 +58,7 @@ unsafe extern "C" fn afar_watch_status(
 ) -> i32 {
     let (code, text) = match handle.status() {
         Status::Connecting => (0, None),
-        Status::ConfirmPeer(s) => (1, Some(s)),
+        Status::ConfirmPeer(prompt) => (1, Some(prompt.peer.to_string())),
         Status::Authenticating => (2, None),
         Status::WaitingForScreen => (3, None),
         Status::Live => (4, None),
@@ -57,6 +74,14 @@ unsafe extern "C" fn afar_watch_status(
         }
     }
     code
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn afar_desktop_login_method(handle: &WatchSession) -> i32 {
+    match handle.status() {
+        Status::ConfirmPeer(prompt) => prompt.method as i32,
+        _ => 0,
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -78,6 +103,20 @@ unsafe extern "C" fn afar_watch_confirm(
         username: user.into(),
         password: Zeroizing::new(pass.into()),
     })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn afar_watch_confirm_vnc_password(
+    handle: &mut WatchSession,
+    password: *const c_char,
+) -> bool {
+    if password.is_null() {
+        return false;
+    }
+    let Ok(password) = unsafe { CStr::from_ptr(password) }.to_str() else {
+        return false;
+    };
+    handle.confirm_login(LoginResponse::VncPassword(Zeroizing::new(password.into())))
 }
 
 #[repr(C)]

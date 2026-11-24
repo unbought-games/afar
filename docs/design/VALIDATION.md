@@ -25,6 +25,19 @@ Record exact server version, host OS, configuration, offered security methods, s
 
 These are proposed test targets, not an assertion that every listed server supports every feature. Pin and configure actual versions when tests are created.
 
+### Verified Linux desktop fixture
+
+On November 23, 2026, the Alpine 3.22.8 arm64 container ran x11vnc
+0.9.17-r0 with LibVNCServer 0.9.15-r0 and a 1024×768 Xvfb display.
+The loopback endpoint advertised RFB 3.8 and security type 2 as its sole
+offer. Rust authenticated directly, rendered Raw pixels, rejected an incorrect
+password, and maintained a simultaneous type 30 session on a separate socket.
+The native Mac client on macOS 26.6.2 exercised typing, drag, right-click,
+scroll and view-only access. The iPhone Duo simulator on iOS 27.2 exercised
+typing, drag and two-finger right-click through the same password-only endpoint.
+The [fixture instructions](../../README.md#local-interactive-desktop) include a
+Rust-only check.
+
 ## Protocol and security verification
 
 1. Golden wire fixtures for each supported handshake/version/security combination, including zero-length, truncated and unexpected messages.

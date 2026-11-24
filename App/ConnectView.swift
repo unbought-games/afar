@@ -59,14 +59,14 @@ struct ConnectView: View {
                     Button(replacingSession ? "Disconnect and Connect" : "Connect") { connect(.control) }
                         .accessibilityIdentifier(reviewingLink ? "review-connect" : "connect")
                         .disabled(endpoint == nil)
-                    Button(replacingSession ? "Disconnect and Control Mac" : "Control Mac") { connect(.macControl) }
+                    Button(replacingSession ? "Disconnect and Control Desktop" : "Control Desktop") { connect(.macControl) }
                         .accessibilityIdentifier(reviewingLink ? "review-control-mac" : "control-mac")
                         .disabled(endpoint == nil)
                     Button(replacingSession ? "Disconnect and Watch Desktop" : "Watch Desktop") { connect(.watch) }
                         .accessibilityIdentifier(reviewingLink ? "review-watch-desktop" : "watch-desktop")
                         .disabled(endpoint == nil)
                 } footer: {
-                    Text("Control Mac and Watch Desktop use your Mac account over Tailscale. Watch Desktop is view only.")
+                    Text("Control Desktop and Watch Desktop support Mac account or VNC password login over Tailscale. Watch Desktop is view only.")
                 }
             }
             .onSubmit { connect(.control) }
