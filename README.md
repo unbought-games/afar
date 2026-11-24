@@ -90,9 +90,11 @@ traffic across the container's port-translating NAT. A native Linux viewer
 needs a return path to its fixed UDP media port. Use `--move-pointer` on the
 headless example to exercise input without clicking or typing.
 
-The physical iPhone and the locked-to-unlocked transition still need a live
-check. The Mac app, simulator and Linux viewer also have synthetic video and
-input coverage for development.
+The physical iPhone Duo also displayed the locked Mini at 1280 × 720 and
+controlled its pointer. This check used the phone as the sole High Performance
+viewer. The locked-to-unlocked transition still needs a live check. The Mac
+app, simulator and Linux viewer also have synthetic video and input coverage
+for development.
 
 ## Design
 

@@ -77,7 +77,9 @@ final class WatchDesktopTests: XCTestCase {
         let desktop = app.descendants(matching: .any)["Remote desktop"]
         guard desktop.waitForExistence(timeout: 40) else { return XCTFail("Expected a decoded frame from the selected Mac") }
         if env["AFAR_MEDIA_MOVE_POINTER"] == "1" {
+            #if targetEnvironment(simulator)
             dismissFixturePasswordPrompt(in: app)
+            #endif
             desktop.swipeRight()
             desktop.swipeLeft()
         }
