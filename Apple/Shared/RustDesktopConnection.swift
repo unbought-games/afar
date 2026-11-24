@@ -1,5 +1,6 @@
 import AfarCore
 import CoreGraphics
+import Foundation
 
 /// Serializes the Apple clients' access to one Rust worker and its frame queue.
 @MainActor
@@ -18,8 +19,13 @@ final class RustDesktopConnection: Identifiable {
     }
     private var handle: Handle?
 
-    init?(endpoint: Endpoint, control: Bool) {
-        guard let pointer = afar_desktop_start_with_auth(endpoint.host, endpoint.port, control, Int32(AFAR_AUTH_PREFER_APPLE_ALLOW_VNC_PASSWORD)) else { return nil }
+    private let decoder: HEVCDesktopDecoder?
+    init?(endpoint: Endpoint, control: Bool, highPerformance: Bool = false) {
+        decoder = highPerformance ? HEVCDesktopDecoder() : nil
+        let session = highPerformance
+            ? afar_desktop_start_high_performance(endpoint.host, endpoint.port, control)
+            : afar_desktop_start_with_auth(endpoint.host, endpoint.port, control, Int32(AFAR_AUTH_PREFER_APPLE_ALLOW_VNC_PASSWORD))
+        guard let pointer = session else { return nil }
         handle = Handle(pointer)
     }
 
@@ -73,7 +79,25 @@ final class RustDesktopConnection: Identifiable {
                 previous = status
             }
             guard handle != nil, status != AFAR_CLOSED else { return }
-            if status == AFAR_LIVE {
+            if let decoder, status == AFAR_WAITING_FRAME || status == AFAR_LIVE {
+                do {
+                    var newest: CGImage?
+                    for _ in 0..<64 {
+                        let nal = afar_video_take_nal(pointer)
+                        guard let bytes = nal.bytes else { break }
+                        defer { afar_video_free_nal(nal) }
+                        let data = Data(bytes: bytes, count: nal.len)
+                        decoder.configureCanvas(width: nal.width, height: nal.height)
+                        if let image = try decoder.consume(data, source: nal.source, time: nal.time, last: nal.end) {
+                            newest = image
+                        }
+                    }
+                    if let newest { afar_video_presented(pointer); update(.frame(newest)) }
+                } catch {
+                    update(.status(AFAR_CLOSED, error.localizedDescription))
+                    return
+                }
+            } else if status == AFAR_LIVE {
                 let frame = afar_watch_take_frame(pointer)
                 if frame.pixels != nil {
                     guard let image = Self.image(frame) else {
@@ -83,7 +107,7 @@ final class RustDesktopConnection: Identifiable {
                     update(.frame(image))
                 }
             }
-            do { try await Task.sleep(for: .milliseconds(status == AFAR_LIVE ? 33 : 100)) }
+            do { try await Task.sleep(for: .milliseconds(decoder != nil ? 8 : (status == AFAR_LIVE ? 16 : 100))) }
             catch { return }
         }
     }

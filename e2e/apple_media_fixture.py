@@ -1,0 +1,257 @@
+"""Loopback interoperability fixture with a synthetic account and generated HEVC pictures.
+
+Requires Python cryptography, OpenSSL 3 and ffmpeg with libx265. The host key is
+ephemeral. Only the fixed fixture identity is accepted. No real desktop is shared.
+"""
+
+import argparse
+import hashlib
+import hmac
+import os
+import re
+import secrets
+import socket
+import socketserver
+import struct
+import subprocess
+import time
+import threading
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+
+def u16(n):
+    return struct.pack(">H", n)
+
+
+def u32(n):
+    return struct.pack(">I", n)
+
+
+def num(b):
+    return int.from_bytes(b, "big")
+
+
+def hash512(*parts):
+    return hashlib.sha512(b"".join(parts)).digest()
+
+
+def take(reader, n):
+    result = reader.read(n)
+    if len(result) != n:
+        raise EOFError("client closed")
+    return result
+
+
+def aes(key, mode, message):
+    return Cipher(algorithms.AES(key), mode).encryptor().update(message)
+
+
+def sasl(step, data):
+    return u32(10 + len(data)) + u32(step) + u16(4 + len(data)) + u32(len(data)) + data
+
+
+class Fixture(socketserver.StreamRequestHandler):
+    def rsa_message(self, kind):
+        n = num(take(self.rfile, 4))
+        assert 10 <= n <= 8192
+        body = take(self.rfile, n)
+        assert body[:8] == b"\x01\x00RSA1" + u16(kind)
+        return body[10:10 + num(body[8:10])]
+
+    def login(self):
+        self.wfile.write(b"RFB 003.889\n")
+        assert take(self.rfile, 12) == b"RFB 003.889\n"
+        self.wfile.write(b"\x01\x21")
+        assert take(self.rfile, 1) == b"\x21"
+        assert self.rsa_message(0) == b""
+        der = self.server.der
+        self.wfile.write(u32(len(der) + 7) + b"\x00\x01\x00\x00" + u16(len(der)) + der + b"\x00")
+        identity = self.server.key.decrypt(self.rsa_message(2), padding.PKCS1v15())
+        assert identity == u32(11) + u32(4) + b"afar" + bytes(3)
+        # Use the published 4096-bit group with Apple's password prehash.
+        n = self.server.modulus
+        pad = lambda value: value.to_bytes(512, "big")
+        salt = os.urandom(32)
+        dk = hashlib.pbkdf2_hmac("sha512", b"fixture-only", salt, 1000, 128)
+        x = num(hash512(salt, hash512(b":", dk)))
+        verifier = pow(5, x, n)
+        b = secrets.randbits(384)
+        k = num(hash512(pad(n), pad(5)))
+        public = (k * verifier + pow(5, b, n)) % n
+        options = b"mda=SHA-512,replay_detection,conf+int=ChaCha20-Poly1305,kdf=SALTED-SHA512-PBKDF2"
+        self.wfile.write(sasl(2, b"\x00" + u16(512) + pad(n) + u16(1) + b"\x05\x20" + salt
+                              + u16(512) + pad(public) + struct.pack(">Q", 1000) + u16(len(options)) + options))
+        p = self.rsa_message(2)
+        assert p[:2] == bytes(2) and num(p[2:4]) == len(p) - 4 and p[4:6] == u16(512)
+        a = num(p[6:518])
+        assert 0 < a < n
+        u = num(hash512(pad(a), pad(public)))
+        key = hash512(pad(pow(a * pow(verifier, u, n) % n, b, n)))
+        mask = bytes(x ^ y for x, y in zip(hash512(pad(n)), hash512(pad(5))))
+        proof = hash512(mask, hash512(b""), salt, pad(a), pad(public), key)
+        assert hmac.compare_digest(p[519:583], proof)
+        self.wfile.write(sasl(3, b"\x40" + hash512(pad(a), proof, key) + b"\x10" + os.urandom(16) + bytes(6)) + bytes(4))
+        return hashlib.sha256(key).digest()[:16]
+
+    def record(self):
+        size = num(take(self.rfile, 2))
+        assert 0 < size <= 65520 and size % 16 == 0
+        p = self.decrypt.update(take(self.rfile, size))
+        assert hmac.compare_digest(hashlib.sha1(u32(self.seq) + p[:-20]).digest(), p[-20:])
+        self.seq += 1
+        return p[2:2 + num(p[:2])]
+
+    def handle(self):
+        try:
+            self.request.settimeout(35)
+            wrap = self.login()
+            assert take(self.rfile, 1) == b"\xc1"
+            self.wfile.write(u16(1280) + u16(720) + bytes(16) + u32(4) + b"Afar")
+            command = take(self.rfile, 1)
+            if command == b"\x21":
+                take(self.rfile, 1)
+                take(self.rfile, num(take(self.rfile, 2)))
+                command = take(self.rfile, 1)
+            assert command == b"\x12"
+            take(self.rfile, 11)
+            key, iv = os.urandom(16), os.urandom(16)
+            self.wfile.write(bytes(3) + b"\x01" + bytes(8) + u32(0x44f) + u32(1) + aes(wrap, modes.ECB(), key + iv))
+            assert take(self.rfile, 12)[:2] == b"\x0a\x00"
+            self.decrypt = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
+            self.seq = 0
+            assert self.record()[0] == 0x1d
+            while True:
+                offer = self.record()
+                if offer[0] == 0x1c:
+                    break
+            audio_len = num(offer[10:12])
+            key_offset = 128 + audio_len + 46
+            session_key = offer[key_offset:key_offset + 46]
+            # Send a negotiated canvas, rotate the control key, then announce
+            # a login-window display handoff. Video starts after the viewer
+            # re-arms updates using the new key and its existing sequence.
+            sender = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+
+            def reply(body, sequence):
+                plaintext = u16(len(body)) + body
+                plaintext += bytes((-len(plaintext) - 20) % 16)
+                tag = hashlib.sha1(u32(sequence) + plaintext).digest()
+                encrypted = sender.update(plaintext + tag)
+                self.wfile.write(u16(len(encrypted)) + encrypted)
+
+            video_start = key_offset + 46
+            capability = offer[video_start:video_start + num(offer[12:14])]
+            reply(bytes([0, 0, 0, 1]) + bytes(8) + u32(1010) + u16(len(capability)) + capability, 0)
+            next_key, next_iv = os.urandom(16), os.urandom(16)
+            reply(bytes([0, 0, 0, 1]) + bytes(8) + u32(0x44f) + u32(2)
+                  + aes(key, modes.ECB(), next_key + next_iv), 1)
+            key, iv = next_key, next_iv
+            sender = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+            self.decrypt = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
+            layout = u16(5) + bytes(74)
+            reply(bytes([0, 0, 0, 1]) + bytes(4) + u16(1280) + u16(720) + u32(0x451)
+                  + u16(len(layout)) + layout, 2)
+            assert self.record()[0] == 9 and self.record()[0] == 3
+            video = self.server.video
+            video.settimeout(12)
+            def key_material(material, label, size):
+                iv = num(material[32:] + bytes(2)) ^ (label << 64)
+                return aes(material[:32], modes.CTR(iv.to_bytes(16, "big")), bytes(size))
+
+            # Only a report authenticated with this session's key identifies its
+            # receiver. Stale reports from previous fixture runs can be buffered.
+            peer_key = offer[key_offset - 46:key_offset]
+            report_key = key_material(peer_key, 4, 20)
+            deadline = time.monotonic() + 12
+            while True:
+                video.settimeout(max(0.01, deadline - time.monotonic()))
+                report, client = video.recvfrom(2048)
+                if client[0] == self.client_address[0] and len(report) >= 22 and hmac.compare_digest(
+                        report[-10:], hmac.digest(report_key, report[:-10], "sha1")[:10]):
+                    break
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+            crypt = key_material(session_key, 0, 32)
+            auth = key_material(session_key, 1, 20)
+            salt = num(key_material(session_key, 2, 14)) << 16
+            clicked = threading.Event()
+            gone = threading.Event()
+
+            def observe_input():
+                try:
+                    while True:
+                        event = self.record()
+                        if len(event) == 18 and event[0] == 16:
+                            block = Cipher(algorithms.AES(key), modes.ECB()).decryptor().update(event[2:])
+                            if block[10:12] == bytes([255, 1]):
+                                clicked.set()
+                except (EOFError, OSError):
+                    gone.set()
+
+            threading.Thread(target=observe_input, daemon=True).start()
+            sequences = [0] * self.server.strips
+            order = 0
+            for iteration in range(150):
+                if gone.is_set():
+                    break
+                frame = 0
+                for nal in (self.server.clicked if clicked.is_set() else self.server.nals):
+                    kind = (nal[0] >> 1) & 63
+                    slot = frame % self.server.strips if kind < 32 else 0
+                    source = 0x12345678 + slot
+                    timestamp = order * 3000
+                    if len(nal) < 1000:
+                        packets = [nal[:2] + u16(order) + nal[2:]]
+                    else:
+                        chunks = [nal[i:i+1000] for i in range(2, len(nal), 1000)]
+                        packets = [bytes([(nal[0] & 0x81) | 98, nal[1],
+                                          kind | (128 if j == 0 else 0) | (64 if j + 1 == len(chunks) else 0)])
+                                   + u16(order) + chunk for j, chunk in enumerate(chunks)]
+                    for j, payload in enumerate(packets):
+                        seq = sequences[slot]
+                        header = bytes([0x80, 100 | (128 if j+1 == len(packets) else 0)]) + u16(seq) + u32(timestamp) + u32(source)
+                        iv = salt ^ (source << 64) ^ (seq << 16)
+                        wire = header + aes(crypt, modes.CTR(iv.to_bytes(16, "big")), payload)
+                        video.sendto(wire + hmac.digest(auth, wire + bytes(4), "sha1")[:10], client)
+                        sequences[slot] += 1
+                    order += 1
+                    if kind < 32:
+                        frame += 1
+                        time.sleep(1 / (24 * self.server.strips))
+                if iteration == 0:
+                    print("Sent first synthetic video sequence", flush=True)
+        except (EOFError, BrokenPipeError, ConnectionResetError, TimeoutError):
+            pass
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=15940)
+    parser.add_argument("--openssl", default="openssl")
+    parser.add_argument("--strips", type=int, choices=(1, 4), default=1)
+    args = parser.parse_args()
+    params = subprocess.check_output([args.openssl, "genpkey", "-genparam", "-algorithm", "DH", "-pkeyopt", "group:modp_4096"])
+    def clip(source):
+        stream = subprocess.check_output(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", source,
+                                          "-vf", "format=yuv444p", "-frames:v", "8", "-c:v", "libx265", "-x265-params",
+                                          "pools=none:frame-threads=1:bframes=0:log-level=error", "-f", "hevc", "pipe:1"])
+        return [nal for nal in re.split(b"\x00\x00(?:\x00)?\x01", stream) if nal]
+
+    with socketserver.TCPServer(("127.0.0.1", args.port), Fixture) as server, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+        server.modulus = serialization.load_pem_parameters(params).parameter_numbers().p
+        server.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        server.der = server.key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        server.video = udp
+        udp.bind(("127.0.0.1", args.port + 1))
+        server.strips = args.strips
+        height = 720 if args.strips == 1 else 192
+        server.nals = clip(f"testsrc2=size=1280x{height}:rate=24")
+        server.clicked = clip(f"color=c=0x22bb55:size=1280x{height}:rate=24")
+        print("Fixture public key", hashlib.sha256(server.der).hexdigest(), flush=True)
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

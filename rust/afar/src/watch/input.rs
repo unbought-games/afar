@@ -97,27 +97,44 @@ pub(super) struct Pressed {
     position: (u16, u16),
 }
 
-impl Pressed {
-    fn pointer(&self, buttons: u8) -> [u8; 6] {
-        let [xh, xl] = self.position.0.to_be_bytes();
-        let [yh, yl] = self.position.1.to_be_bytes();
-        [5, buttons, xh, xl, yh, yl]
-    }
+pub(super) trait InputSink {
+    async fn pointer_event(&mut self, position: (u16, u16), mask: u8) -> io::Result<()>;
+    async fn key_event(&mut self, keysym: u32, down: bool) -> io::Result<()>;
+}
 
-    fn key(keysym: u32, down: bool) -> [u8; 8] {
-        // Apple Screen Sharing maps Command to Hyper and Option to Meta.
-        let apple = match keysym {
+impl<W: AsyncWrite + Unpin> InputSink for W {
+    async fn pointer_event(&mut self, (x, y): (u16, u16), buttons: u8) -> io::Result<()> {
+        let [xh, xl] = x.to_be_bytes();
+        let [yh, yl] = y.to_be_bytes();
+        self.write_all(&[5, buttons, xh, xl, yh, yl]).await
+    }
+    async fn key_event(&mut self, keysym: u32, down: bool) -> io::Result<()> {
+        let [a, b, c, d] = keysym.to_be_bytes();
+        self.write_all(&[4, u8::from(down), 0, 0, a, b, c, d]).await
+    }
+}
+
+impl InputSink for crate::apple::VideoSession {
+    async fn pointer_event(&mut self, (x, y): (u16, u16), mask: u8) -> io::Result<()> {
+        self.pointer(x, y, mask).await
+    }
+    async fn key_event(&mut self, keysym: u32, down: bool) -> io::Result<()> {
+        self.key(keysym, down).await
+    }
+}
+
+impl Pressed {
+    fn remote_keysym(keysym: u32) -> u32 {
+        // The Mac maps Command to Hyper and Option to Meta.
+        match keysym {
             0xffeb | 0xffec => keysym + 2,
             0xffe9 | 0xffea => keysym - 2,
             other => other,
-        };
-        let [a, b, c, d] = apple.to_be_bytes();
-        [4, u8::from(down), 0, 0, a, b, c, d]
+        }
     }
-
     pub async fn send(
         &mut self,
-        writer: &mut (impl AsyncWrite + Unpin),
+        writer: &mut impl InputSink,
         event: Input,
         size: (u16, u16),
     ) -> io::Result<()> {
@@ -131,7 +148,7 @@ impl Pressed {
             match event {
                 Input::Move(x, y) => {
                     self.position = clamp(x, y);
-                    writer.write_all(&self.pointer(self.buttons)).await?;
+                    writer.pointer_event(self.position, self.buttons).await?;
                 }
                 Input::Button { x, y, button, down } => {
                     self.position = clamp(x, y);
@@ -141,14 +158,14 @@ impl Pressed {
                     } else {
                         self.buttons &= !bit;
                     }
-                    writer.write_all(&self.pointer(self.buttons)).await?;
+                    writer.pointer_event(self.position, self.buttons).await?;
                 }
                 Input::Scroll { x, y, direction } => {
                     self.position = clamp(x, y);
                     writer
-                        .write_all(&self.pointer(self.buttons | direction.mask()))
+                        .pointer_event(self.position, self.buttons | direction.mask())
                         .await?;
-                    writer.write_all(&self.pointer(self.buttons)).await?;
+                    writer.pointer_event(self.position, self.buttons).await?;
                 }
                 Input::Key { keysym, down } => {
                     if down && !self.keys.contains(&keysym) {
@@ -159,16 +176,16 @@ impl Pressed {
                     } else if !down {
                         self.keys.retain(|key| *key != keysym);
                     }
-                    writer.write_all(&Self::key(keysym, down)).await?;
+                    writer.key_event(Self::remote_keysym(keysym), down).await?;
                 }
                 Input::Release => {
                     while let Some(key) = self.keys.pop() {
-                        writer.write_all(&Self::key(key, false)).await?;
+                        writer.key_event(Self::remote_keysym(key), false).await?;
                     }
                     if self.buttons != 0 {
                         self.buttons = 0;
                         self.position = clamp(self.position.0, self.position.1);
-                        writer.write_all(&self.pointer(self.buttons)).await?;
+                        writer.pointer_event(self.position, self.buttons).await?;
                     }
                 }
             }

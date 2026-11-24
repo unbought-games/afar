@@ -23,6 +23,7 @@ targets:
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: Connects to the desktop you choose for screen sharing.
         ENABLE_APP_SANDBOX: YES
         ENABLE_OUTGOING_NETWORK_CONNECTIONS: YES
+        ENABLE_INCOMING_NETWORK_CONNECTIONS: YES # Receive the negotiated SRTP datagrams.
   AfarMacUITests:
     type: bundle.ui-testing
     platform: macOS

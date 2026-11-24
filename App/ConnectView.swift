@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum ConnectionMode { case control, macControl, watch }
+enum ConnectionMode { case control, macControl, watch, highPerformance }
 
 struct ConnectView: View {
     let failure: String?
@@ -61,6 +61,9 @@ struct ConnectView: View {
                         .disabled(endpoint == nil)
                     Button(replacingSession ? "Disconnect and Control Desktop" : "Control Desktop") { connect(.macControl) }
                         .accessibilityIdentifier(reviewingLink ? "review-control-mac" : "control-mac")
+                        .disabled(endpoint == nil)
+                    Button(replacingSession ? "Disconnect and Open High Performance" : "High Performance Mac") { connect(.highPerformance) }
+                        .accessibilityIdentifier(reviewingLink ? "review-high-performance" : "high-performance")
                         .disabled(endpoint == nil)
                     Button(replacingSession ? "Disconnect and Watch Desktop" : "Watch Desktop") { connect(.watch) }
                         .accessibilityIdentifier(reviewingLink ? "review-watch-desktop" : "watch-desktop")

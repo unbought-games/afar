@@ -1,4 +1,4 @@
-use super::{Frame, Input, Shared, deadline, input::Pressed};
+use super::{Frame, Input, Shared, Status, deadline, input::Pressed};
 use std::{
     cell::Cell,
     future::Future,
@@ -16,7 +16,17 @@ use tokio::{
 
 const PIXEL_PROBE: [u8; 10] = [3, 0, 0, 0, 0, 0, 0, 1, 0, 1];
 const MAX_PIXELS: usize = 8_847_360; // Includes 4096 × 2160.
+#[derive(Copy, Clone)]
+struct Bounds {
+    left: usize,
+    top: usize,
+    right: usize,
+    bottom: usize,
+}
+
 struct Desktop {
+    inflater: flate2::Decompress,
+    changed_area: Option<Bounds>,
     width: u16,
     height: u16,
     pixels: Vec<u8>,
@@ -31,10 +41,133 @@ impl Desktop {
             ));
         }
         Ok(Self {
+            inflater: flate2::Decompress::new(true),
+            changed_area: None,
             width: w,
             height: h,
             pixels: vec![0; n * 4],
         })
+    }
+
+    fn changed(&mut self, left: usize, top: usize, width: usize, height: usize) {
+        let right = left + width;
+        let bottom = top + height;
+        self.changed_area = Some(match self.changed_area {
+            None => Bounds {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            Some(b) => Bounds {
+                left: left.min(b.left),
+                top: top.min(b.top),
+                right: right.max(b.right),
+                bottom: bottom.max(b.bottom),
+            },
+        });
+    }
+
+    fn publish(&self, shared: &Shared) {
+        let mut state = shared.state.lock().unwrap();
+        if let Some(frame) = state
+            .frame
+            .as_mut()
+            .filter(|f| f.width == self.width && f.height == self.height)
+            && let Some(b) = self.changed_area
+        {
+            // The UI still owns no reference to this pending snapshot. Bring
+            // just its dirty rows up to date, preserving immutable leased frames.
+            let stride = usize::from(self.width) * 4;
+            for y in b.top..b.bottom {
+                let range = y * stride + b.left * 4..y * stride + b.right * 4;
+                frame.pixels[range.clone()].copy_from_slice(&self.pixels[range]);
+            }
+        } else {
+            state.frame = Some(Frame {
+                width: self.width,
+                height: self.height,
+                pixels: self.pixels.clone().into_boxed_slice(),
+            });
+        }
+        state.status = Status::Live;
+    }
+
+    async fn compressed(
+        &mut self,
+        stream: &mut (impl AsyncRead + Unpin),
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+    ) -> io::Result<bool> {
+        let stride = usize::from(self.width) * 4;
+        if w == 0 || h == 0 || x + w > usize::from(self.width) || y + h > usize::from(self.height) {
+            return Err(io::Error::other("Invalid compressed rectangle."));
+        }
+        let row = w * 4;
+        let expected = row * h;
+        let mut left = stream.read_u32().await? as usize;
+        if left == 0 || left > expected + expected / 16 + 1024 {
+            return Err(io::Error::other(
+                "Compressed rectangle exceeds its byte budget.",
+            ));
+        }
+        let mut input = [0u8; 8192];
+        let mut output = [0u8; 8192];
+        let mut written = 0;
+        let mut damage = false;
+        while left > 0 {
+            let size = left.min(input.len());
+            stream.read_exact(&mut input[..size]).await?;
+            left -= size;
+            let mut src = &input[..size];
+            loop {
+                let (before_in, before_out) = (self.inflater.total_in(), self.inflater.total_out());
+                let status = self
+                    .inflater
+                    .decompress(src, &mut output, flate2::FlushDecompress::Sync)
+                    .map_err(io::Error::other)?;
+                let used = (self.inflater.total_in() - before_in) as usize;
+                let count = (self.inflater.total_out() - before_out) as usize;
+                src = &src[used..];
+                if written + count > expected {
+                    return Err(io::Error::other(
+                        "Compressed rectangle expanded beyond its bounds.",
+                    ));
+                }
+                let mut chunk = &output[..count];
+                while !chunk.is_empty() {
+                    let offset = written % row;
+                    let n = chunk.len().min(row - offset);
+                    let start = (y + written / row) * stride + x * 4 + offset;
+                    let dst = &mut self.pixels[start..start + n];
+                    damage |= expected != 4 || *dst != chunk[..n];
+                    dst.copy_from_slice(&chunk[..n]);
+                    written += n;
+                    chunk = &chunk[n..];
+                }
+                if status == flate2::Status::StreamEnd {
+                    if !src.is_empty() || left != 0 {
+                        return Err(io::Error::other(
+                            "Unexpected data after compressed rectangle.",
+                        ));
+                    }
+                    self.inflater.reset(true);
+                    break;
+                }
+                if src.is_empty() && count < output.len() {
+                    break;
+                }
+                if count == 0 && used == 0 {
+                    return Err(io::Error::other("Invalid compressed screen data."));
+                }
+            }
+        }
+        if written != expected {
+            return Err(io::Error::other("Incomplete compressed screen rectangle."));
+        }
+        Ok(damage)
     }
 
     async fn request(
@@ -107,8 +240,8 @@ async fn initialize(stream: &mut BufReader<TcpStream>) -> io::Result<Desktop> {
 }
 
 async fn set_encodings(writer: &mut (impl AsyncWrite + Unpin)) -> io::Result<()> {
-    let mut encodings = vec![2, 0, 0, 3];
-    for encoding in [0i32, -223, -224] {
+    let mut encodings = vec![2, 0, 0, 4];
+    for encoding in [6i32, 0, -223, -224] {
         encodings.extend(encoding.to_be_bytes());
     }
     writer.write_all(&encodings).await
@@ -136,6 +269,7 @@ async fn update(
 ) -> io::Result<(bool, bool)> {
     stream.read_u8().await?;
     let count = usize::from(stream.read_u16().await?);
+    desktop.changed_area = None;
     let mut changed = false;
     let mut resized = false;
     let mut work = 0;
@@ -148,19 +282,31 @@ async fn update(
         let w = stream.read_u16().await?;
         let h = stream.read_u16().await?;
         match stream.read_i32().await? {
-            0 => {
+            encoding @ (0 | 6) => {
                 work += u64::from(w) * u64::from(h);
                 if work > 4 * MAX_PIXELS as u64 {
                     return Err(io::Error::other("Excessive screen update size."));
                 }
-                let damage = desktop
-                    .raw(stream, x.into(), y.into(), w.into(), h.into())
-                    .await?;
-                changed |= damage || !live || resized;
+                let damage = if encoding == 6 {
+                    desktop
+                        .compressed(stream, x.into(), y.into(), w.into(), h.into())
+                        .await?
+                } else {
+                    desktop
+                        .raw(stream, x.into(), y.into(), w.into(), h.into())
+                        .await?
+                };
+                if damage || !live || resized {
+                    desktop.changed(x.into(), y.into(), w.into(), h.into());
+                    changed = true;
+                }
             }
             -224 => break, // LastRect
             -223 => {
-                *desktop = Desktop::new(w, h)?;
+                let mut next = Desktop::new(w, h)?;
+                // The zlib history belongs to the connection across resizes.
+                std::mem::swap(&mut desktop.inflater, &mut next.inflater);
+                *desktop = next;
                 changed = false;
                 resized = true;
             }
@@ -238,18 +384,16 @@ async fn read_frames(
                 .map_err(|_| io::Error::other("Timed out waiting for the first screen."))??
         };
         geometry.set((desktop.width, desktop.height));
-        if changed {
-            shared.publish(Frame {
-                width: desktop.width,
-                height: desktop.height,
-                pixels: desktop.pixels.clone().into_boxed_slice(),
-            });
-            live = true;
-            // Bound presentation backpressure so a slow or suspended consumer
-            // cannot indefinitely prevent the socket from observing a close.
-            let _ = time::timeout(Duration::from_millis(250), shared.consumed.notified()).await;
+        if resized {
+            shared.state.lock().unwrap().frame = None;
         }
-        time::sleep(Duration::from_millis(25)).await;
+        if changed {
+            desktop.publish(shared);
+            live = true;
+        } else if !resized {
+            // Some servers answer empty requests immediately on a static desktop.
+            time::sleep(Duration::from_millis(25)).await;
+        }
         deadline(desktop.request(&mut *writer.lock().await, !resized)).await?;
     }
 }
@@ -387,14 +531,15 @@ mod tests {
     async fn input_and_release_reach_peer_while_frame_is_unconsumed() {
         use super::super::{State, Status, input::Queue};
         use std::sync::Mutex;
-        use tokio::sync::{Notify, oneshot};
+        use tokio::sync::oneshot;
 
         let shared = Arc::new(Shared {
+            video: Default::default(),
+            host_key: Default::default(),
             state: Mutex::new(State {
                 status: Status::WaitingForScreen,
                 frame: None,
             }),
-            consumed: Notify::new(),
             input: Queue::default(),
             control: true,
         });
@@ -412,7 +557,7 @@ mod tests {
             init[1] = 1;
             init[3] = 1;
             socket.write_all(&init).await.unwrap();
-            socket.read_exact(&mut [0; 46]).await.unwrap(); // format, encodings, first request
+            socket.read_exact(&mut [0; 50]).await.unwrap(); // format, encodings, first request
             let mut frame = [0; 20];
             frame[3] = 1;
             frame[9] = 1;
@@ -431,6 +576,9 @@ mod tests {
                 button: 1,
                 down: true,
             });
+            let mut incremental = [0; 10];
+            socket.read_exact(&mut incremental).await.unwrap();
+            assert_eq!(incremental, [3, 1, 0, 0, 0, 0, 0, 1, 0, 1]);
             let mut received = [0; 14];
             socket.read_exact(&mut received).await.unwrap();
             assert_eq!(received, [4, 1, 0, 0, 0, 0, 0xff, 0xe1, 5, 1, 0, 0, 0, 0]);
@@ -449,12 +597,13 @@ mod tests {
     fn live_session() -> super::super::WatchSession {
         use super::super::{State, Status, WatchSession, input::Queue};
         let shared = Arc::new(Shared {
+            video: Default::default(),
+            host_key: Default::default(),
             state: std::sync::Mutex::new(State {
                 status: Status::Live,
                 frame: None,
             }),
             input: Queue::default(),
-            consumed: tokio::sync::Notify::new(),
             control: true,
         });
         WatchSession {
@@ -487,11 +636,13 @@ mod tests {
             assert_eq!(probe, [3, 0, 0, 0, 0, 0, 0, 1, 0, 1]);
             assert_eq!(session.status(), Status::Live);
             assert!(session.send_input(Input::Move(2, 3)));
-            let mut encodings = [0; 16];
+            let mut encodings = [0; 20];
             peer.read_exact(&mut encodings).await.unwrap();
             assert_eq!(
                 encodings,
-                [2, 0, 0, 3, 0, 0, 0, 0, 255, 255, 255, 33, 255, 255, 255, 32]
+                [
+                    2, 0, 0, 4, 0, 0, 0, 6, 0, 0, 0, 0, 255, 255, 255, 33, 255, 255, 255, 32
+                ]
             );
             peer.read_exact(&mut probe).await.unwrap();
             assert_eq!(probe, PIXEL_PROBE);
@@ -548,5 +699,56 @@ mod tests {
         let mut desktop = Desktop::new(5, 3).unwrap();
         assert!(desktop.raw(&mut stream, 4, 0, 2, 1).await.is_err());
         assert!(desktop.raw(&mut stream, 0, 2, 1, 2).await.is_err());
+    }
+    #[tokio::test]
+    async fn zlib_history_spans_rectangles_and_decoding_is_bounded() {
+        use std::io::Write;
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut desktop = Desktop::new(64, 64).unwrap();
+        let pixels: Vec<u8> = (0..64 * 64 * 4).map(|i| (i % 251) as u8).collect();
+        encoder.write_all(&pixels).unwrap();
+        encoder.flush().unwrap();
+        let first = encoder.get_ref().len();
+        let wire = |block: &[u8]| {
+            let mut bytes = (block.len() as u32).to_be_bytes().to_vec();
+            bytes.extend(block);
+            bytes
+        };
+        assert!(
+            desktop
+                .compressed(&mut wire(encoder.get_ref()).as_slice(), 0, 0, 64, 64)
+                .await
+                .unwrap()
+        );
+        assert_eq!(desktop.pixels, pixels);
+        // The second compressed rectangle references the previous dictionary.
+        encoder.write_all(&pixels[100..420]).unwrap();
+        encoder.flush().unwrap();
+        assert!(
+            desktop
+                .compressed(
+                    &mut wire(&encoder.get_ref()[first..]).as_slice(),
+                    3,
+                    4,
+                    8,
+                    10
+                )
+                .await
+                .unwrap()
+        );
+        assert_eq!(&desktop.pixels[(4 * 64 + 3) * 4..][..32], &pixels[100..132]);
+        let mut other = Desktop::new(1, 1).unwrap();
+        assert!(
+            other
+                .compressed(
+                    &mut wire(&encoder.get_ref()[..first]).as_slice(),
+                    0,
+                    0,
+                    1,
+                    1
+                )
+                .await
+                .is_err()
+        );
     }
 }

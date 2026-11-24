@@ -42,9 +42,49 @@ session. **Connect** opens the existing RoyalVNCKit client.
 
 The Rust viewer uses a TCP socket bound to an Apple VPN tunnel with tailnet
 addresses. The account login uses Apple security type 30 with the 1024-bit group
-observed on the mini. Type 30 encrypts the login credentials. Tailscale protects screen traffic and keyboard and pointer events. The user confirms the VPN and peer identity. Rust requests Raw
+observed on the mini. Type 30 encrypts the login credentials. Tailscale protects screen traffic and keyboard and pointer events. The user confirms the VPN and peer identity. Rust prefers zlib-compressed updates and accepts Raw
 32-bit pixels, applies incremental rectangles and supports desktop size changes
 up to 8,847,360 pixels. Unsupported configurations surface a connection error.
+
+## Apple High Performance preview
+
+On iPhone or iPad, choose **High Performance Mac**. On macOS, select **High
+Performance virtual display** before connecting. Verify the numeric Tailscale
+peer and SHA-256 host key, then sign in with a Mac account. This requests one
+1280 × 720 SDR virtual display at up to 60 Hz. The host chooses the display
+it grants. Apple's virtual-display session can blank the physical display.
+
+Afar owns RSA-SRP, protected control, virtual-display requests, SRTP and HEVC
+packet assembly in Rust. The Apple viewer passes the compressed video to
+VideoToolbox. On Linux, enable the `linux-ffmpeg` Cargo feature for the
+libavcodec software decoder. A Rust application can also consume the compressed
+video directly. The first profile delivers video and input. Audio playback is
+a later increment.
+
+The headless Rust example accepts a numeric peer, a previously verified RSA
+host-key fingerprint, and a username. It reads the password from standard input
+and writes Annex B HEVC to standard output. The `identify` subcommand prints
+the fingerprint over the selected tailnet route. Verify the fingerprint through
+a trusted channel before supplying credentials. The Linux decoder needs the
+FFmpeg development libraries for avcodec, avformat, avutil and swscale, plus
+pkg-config and libclang to build the bindings.
+
+```sh
+cargo build --manifest-path rust/afar/Cargo.toml --locked --release \
+  --features linux-ffmpeg --example apple-desktop
+```
+
+The local test server generates a moving HEVC 4:4:4 pattern. A protected pointer
+press changes the pattern to green. The Linux check verifies the resulting
+pixels through the crate's public decoder. Run `e2e/test-apple-media.sh` on
+Linux with Python cryptography, OpenSSL 3 and an FFmpeg build with libx265.
+For Apple app UI tests, run `e2e/apple_media_fixture.py --port 15940 --strips 4`
+and set `TEST_RUNNER_AFAR_MEDIA_FIXTURE_PORT=15940` on the test run.
+
+The simulator, Mac app and native ARM64 Linux client have displayed and
+controlled the test server. The Mini's Apple media negotiator accepted Afar's
+1280 × 720 HEVC offer. Authenticated video and input at the real Mini's locked
+console still require a live acceptance run before making this mode the default.
 
 ## Design
 

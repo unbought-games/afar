@@ -110,8 +110,8 @@ private struct RootView: View {
         watchError = nil
         switch mode {
         case .control: session = VNCSession(endpoint: endpoint, credentials: credentials)
-        case .watch, .macControl:
-            watch = WatchRequest(endpoint: endpoint, credentials: credentials, control: mode == .macControl)
+        case .watch, .macControl, .highPerformance:
+            watch = WatchRequest(endpoint: endpoint, credentials: credentials, control: mode != .watch, highPerformance: mode == .highPerformance)
         }
     }
 }

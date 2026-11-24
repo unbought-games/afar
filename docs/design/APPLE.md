@@ -6,6 +6,22 @@ The product target is a Mac desktop with a phone-sized remote display, including
 
 Afar’s Rust Watch Desktop mode negotiated type 30 with the tailnet Mac mini and displayed its console login screen on a physical iPhone Duo. Control Desktop uses the same Rust session with RFB input. Connect still uses RoyalVNCKit. The simulator also exercises Control Desktop directly against a password-only X11 server. The [type 30 fixture](../../e2e/ard_server.py) also exercises incremental Raw updates. Its trackpad already sends ordinary horizontal and vertical VNC wheel events. This design covers the proposed Apple-specific authentication, display, media, and protected input paths. [Current app baseline](README.md#current-app-baseline)
 
+## First High Performance implementation
+
+The opt-in preview shares one Rust session across the iOS simulator, Mac and
+ARM64 Linux. The test peer exercises RSA-SRP (4096-bit SRP group, 2048-bit RSA host key), chained control records, AES-256 SRTP and both
+single-image and four-strip HEVC. The synthetic input test changes the remote
+pixels only after the server receives the protected pointer press.
+
+In an observed Apple-to-Apple session, the Mini reported a locked screen, then
+authenticated its viewer with RSA-SRP and configured a 3840 × 2160 video stream
+with a 60 Hz target. The Mac decoder reported HEVC, 8-bit, chroma format 3.
+The receiving Mac counted 23.4 MB on UDP 5901 over eight seconds while the TCP
+connection received 480 bytes. These measurements belong to Apple's client.
+The Mini also accepted an Afar-generated 1280 × 720 video offer in a standalone
+run of its native negotiator. The [preview instructions](../../README.md#apple-high-performance-preview)
+track Afar's live-host validation separately.
+
 ## Locked-console reliability on macOS 26.3.1(a)
 
 On November 23, 2026, a physical iPhone Duo connected over Tailscale to a Mac
@@ -186,4 +202,4 @@ Start this work as soon as Afar has a usable Rust framebuffer path and a Mac hos
 
 Record each supported combination against the [Apple acceptance checks](VALIDATION.md#apple-extension-acceptance-gates). Carry the relevant checks into macOS beta testing as features land.
 
-Apple wire details remain Afar-owned Rust logic. The reference project declares AGPL-3.0-or-later, so it is currently research evidence, not a chosen dependency or permission to transplant code into a differently licensed Afar. Preserve provenance and compatible licensing for any selective adaptation. The modern authentication, protected control, and media paths above remain design targets.
+Apple wire details remain Afar-owned Rust logic. The reference project declares AGPL-3.0-or-later, so it is currently research evidence, not a chosen dependency or permission to transplant code into a differently licensed Afar. Preserve provenance and compatible licensing for any selective adaptation. The preview implements the first RSA-SRP and HEVC profile. Broader authentication methods, audio and the full compatibility matrix remain design targets.

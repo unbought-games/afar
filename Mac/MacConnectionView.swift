@@ -4,6 +4,7 @@ import SwiftUI
 struct MacConnectionView: View {
     @AppStorage("lastMac") private var lastAddress = ""
     @State private var address = ""
+    @State private var highPerformance = false
     @State private var control = true
     @State private var endpoint: Endpoint?
     @State private var connection: RustDesktopConnection?
@@ -43,6 +44,7 @@ struct MacConnectionView: View {
                             Text("View only").tag(false)
                         }
                         .pickerStyle(.segmented)
+                        Toggle("High Performance virtual display", isOn: $highPerformance)
                         if let error {
                             Text(error).foregroundStyle(.red).textSelection(.enabled)
                         }
@@ -55,7 +57,7 @@ struct MacConnectionView: View {
                         Text(peer).monospaced().textSelection(.enabled)
                         Text(peer.hasPrefix("127.") || peer.hasPrefix("[::1]:")
                              ? "Sign in to the screen sharing server on this computer."
-                             : "Match this address with your remote desktop in Tailscale before signing in.")
+                             : (highPerformance ? "Verify the address and SHA-256 host key before signing in." : "Match this address with your remote desktop in Tailscale before signing in."))
                             .foregroundStyle(.secondary)
                         DesktopLoginFields(method: loginMethod, username: $username, password: $password)
                         Button("Sign In", action: signIn)
@@ -117,7 +119,7 @@ struct MacConnectionView: View {
         switch Endpoint.parse(address) {
         case let .failure(reason): error = reason.message
         case let .success(host):
-            guard let session = RustDesktopConnection(endpoint: host, control: control) else {
+            guard let session = RustDesktopConnection(endpoint: host, control: control, highPerformance: highPerformance) else {
                 error = "Couldn’t start the screen sharing session."
                 return
             }

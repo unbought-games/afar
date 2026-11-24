@@ -2,6 +2,32 @@ import XCTest
 
 @MainActor
 final class DesktopTests: XCTestCase {
+    func testHighPerformanceVideo() async throws {
+        guard let port = ProcessInfo.processInfo.environment["AFAR_MEDIA_FIXTURE_PORT"] else {
+            throw XCTSkip("Requires the synthetic HEVC server.")
+        }
+        let app = XCUIApplication()
+        app.launch()
+        app.checkBoxes["High Performance virtual display"].click()
+        enterAddress("127.0.0.1:\(port)", in: app)
+        let user = app.textFields["Mac username"]
+        XCTAssertTrue(user.waitForExistence(timeout: 12))
+        user.click()
+        user.typeText("afar")
+        let password = app.secureTextFields["Mac password"]
+        password.click()
+        password.typeText("fixture-only")
+        app.buttons["Sign In"].click()
+        let screen = app.images["Remote desktop"]
+        XCTAssertTrue(screen.waitForExistence(timeout: 15), app.debugDescription)
+        screen.click()
+        try await waitForColor(0x22bb55, on: screen)
+        let proof = XCTAttachment(screenshot: screen.screenshot())
+        proof.name = "Mac High Performance desktop"
+        proof.lifetime = .keepAlways
+        add(proof)
+    }
+
     func testInvalidAddress() {
         let app = XCUIApplication()
         app.launch()

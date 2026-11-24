@@ -7,6 +7,7 @@ struct WatchRequest: Identifiable {
     let endpoint: Endpoint
     let credentials: Credentials
     let control: Bool
+    var highPerformance = false
 
     func password(for method: DesktopLoginMethod, account: String, useInitial: Bool) -> String {
         if method == .appleAccount && account.isEmpty { return "" }
@@ -45,6 +46,7 @@ struct WatchDesktopView: View {
             return "Sign in to the desktop running on this simulator’s Mac."
         }
         #endif
+        if request.highPerformance { return "Verify this Mac’s Tailscale address and SHA-256 host key before signing in." }
         return "Check that Tailscale is connected and this address belongs to your remote desktop before signing in."
     }
 
@@ -136,7 +138,7 @@ struct WatchDesktopView: View {
     }
 
     @MainActor private func run() async {
-        guard let session = RustDesktopConnection(endpoint: request.endpoint, control: request.control) else {
+        guard let session = RustDesktopConnection(endpoint: request.endpoint, control: request.control, highPerformance: request.highPerformance) else {
             finish("Couldn’t start the Rust viewer.")
             return
         }

@@ -16,10 +16,29 @@ md-5 = "0.10"
 zeroize = "1"
 tokio = { version = "1", features = ["io-util", "net", "rt", "sync", "time", "macros"] }
 des = { version = "0.8", features = ["zeroize"] }
+rsa = "0.9.10"
+rand = "0.8"
+sha2 = "0.11"
+pbkdf2 = "0.13"
+srp = "0.7.0-rc.3"
+sha1 = "0.11"
+subtle = "2"
+rtc-srtp = "0.21.1"
+rtc-crypto = { version = "0.21.1", features = ["crypto-ring"] }
+plist = "1"
+flate2 = "1"
+prost = "0.14"
+uuid = { version = "1.29.3", features = ["v4"] }
 
-[target.'cfg(target_vendor = "apple")'.dependencies]
+[target.'cfg(any(target_vendor = "apple", target_os = "linux"))'.dependencies]
 nix = { version = "0.31", features = ["net"] }
 socket2 = { version = "0.6", features = ["all"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+
+[features]
+linux-ffmpeg = ["dep:ffmpeg-next"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ffmpeg-next = { version = "9.1", optional = true, default-features = false, features = ["format", "software-scaling"] }

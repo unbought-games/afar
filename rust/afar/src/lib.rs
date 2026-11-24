@@ -2,6 +2,7 @@
 use std::net::Ipv6Addr;
 use url::Host;
 
+pub mod apple;
 mod ffi;
 mod rfb;
 

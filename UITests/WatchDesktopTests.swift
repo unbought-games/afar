@@ -2,6 +2,60 @@ import XCTest
 
 @MainActor
 final class WatchDesktopTests: XCTestCase {
+    func testHighPerformanceVideo() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["AFAR_MEDIA_FIXTURE_PORT"] else { throw XCTSkip("Requires the synthetic HEVC server.") }
+        let app = XCUIApplication()
+        app.launch()
+        app.terminate()
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://127.0.0.1:\(port)")))
+        let button = app.buttons["review-high-performance"]
+        XCTAssertTrue(button.waitForExistence(timeout: 12))
+        button.tap()
+        let user = app.textFields["Mac username"]
+        XCTAssertTrue(user.waitForExistence(timeout: 12))
+        try signIn(app, env: ["VNC_E2E_ARD_USERNAME": "afar", "VNC_E2E_ARD_PASSWORD": "fixture-only"])
+        dismissFixturePasswordPrompt(in: app)
+        let screen = app.descendants(matching: .any)["Remote desktop"]
+        XCTAssertTrue(screen.waitForExistence(timeout: 15), app.debugDescription)
+        screen.tap()
+        try await waitForColor(0x22bb55, on: screen)
+        let proof = XCTAttachment(screenshot: screen.screenshot())
+        proof.name = "HEVC video decoded in Afar"
+        proof.lifetime = .keepAlways
+        add(proof)
+    }
+
+    func testHighPerformanceOnSelectedMac() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let host = env["AFAR_MEDIA_HOST"], let peer = env["AFAR_MEDIA_PEER"], let pin = env["AFAR_MEDIA_PIN"],
+              let username = env["AFAR_MEDIA_USERNAME"] else { throw XCTSkip("Requires a selected Mac and its saved account.") }
+        let app = XCUIApplication()
+        app.launch()
+        app.terminate()
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://\(host)")))
+        let button = app.buttons["review-high-performance"]
+        XCTAssertTrue(button.waitForExistence(timeout: 12))
+        button.tap()
+        guard app.staticTexts[peer + "\nSHA-256 " + pin].waitForExistence(timeout: 12) else {
+            XCTFail("Expected the selected peer and host fingerprint")
+            return
+        }
+        let user = app.textFields["Mac username"]
+        if user.value as? String != username {
+            user.tap()
+            if let previous = user.value as? String, !previous.isEmpty, previous != user.placeholderValue {
+                user.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count))
+            }
+            user.typeText(username)
+        }
+        let login = app.buttons["Sign In"]
+        guard login.isEnabled else { throw XCTSkip("No saved Screen Sharing login for this account on this device.") }
+        login.tap()
+        let desktop = app.descendants(matching: .any)["Remote desktop"]
+        XCTAssertTrue(desktop.waitForExistence(timeout: 40), "Expected a decoded frame from the selected Mac")
+    }
+
     func testRustMacLoginAndIncrementalScreen() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let port = env["VNC_E2E_ARD_PORT"] else { throw XCTSkip("Requires the Mac login fixture.") }

@@ -32,21 +32,42 @@ unsafe extern "C" fn afar_desktop_start_with_auth(
         1 => AuthPolicy::PreferAppleAllowVncPassword,
         _ => return ptr::null_mut(),
     };
+    unsafe {
+        start(host, port, |endpoint| {
+            WatchSession::start_with_auth(endpoint, control, policy)
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn afar_desktop_start_high_performance(
+    host: *const c_char,
+    port: u16,
+    control: bool,
+) -> *mut WatchSession {
+    unsafe {
+        start(host, port, |endpoint| {
+            WatchSession::start_high_performance(endpoint, control)
+        })
+    }
+}
+
+unsafe fn start(
+    host: *const c_char,
+    port: u16,
+    open: impl FnOnce(Endpoint) -> io::Result<WatchSession>,
+) -> *mut WatchSession {
     if host.is_null() || port == 0 {
         return ptr::null_mut();
     }
     let Ok(host) = unsafe { CStr::from_ptr(host) }.to_str() else {
         return ptr::null_mut();
     };
-    WatchSession::start_with_auth(
-        Endpoint {
-            host: host.to_owned(),
-            port,
-        },
-        control,
-        policy,
-    )
-    .map(|s| Box::into_raw(Box::new(s)))
+    open(Endpoint {
+        host: host.to_owned(),
+        port,
+    })
+    .map(|session| Box::into_raw(Box::new(session)))
     .unwrap_or(ptr::null_mut())
 }
 
@@ -58,7 +79,17 @@ unsafe extern "C" fn afar_watch_status(
 ) -> i32 {
     let (code, text) = match handle.status() {
         Status::Connecting => (0, None),
-        Status::ConfirmPeer(prompt) => (1, Some(prompt.peer.to_string())),
+        Status::ConfirmPeer(prompt) => {
+            let mut text = prompt.peer.to_string();
+            if let Some(pin) = *handle.shared.host_key.lock().unwrap() {
+                use std::fmt::Write;
+                text.push_str("\nSHA-256 ");
+                for byte in pin {
+                    write!(text, "{byte:02x}").unwrap();
+                }
+            }
+            (1, Some(text))
+        }
         Status::Authenticating => (2, None),
         Status::WaitingForScreen => (3, None),
         Status::Live => (4, None),
@@ -206,4 +237,56 @@ extern "C" fn afar_desktop_scroll(handle: &WatchSession, x: u16, y: u16, directi
 #[unsafe(no_mangle)]
 extern "C" fn afar_text_keysym(scalar: u32) -> u32 {
     char::from_u32(scalar).and_then(text_keysym).unwrap_or(0)
+}
+
+#[repr(C)]
+struct AfarNal {
+    width: u16,
+    height: u16,
+    bytes: *mut u8,
+    len: usize,
+    source: u32,
+    time: u32,
+    order: u16,
+    end: bool,
+}
+#[unsafe(no_mangle)]
+extern "C" fn afar_video_take_nal(session: &WatchSession) -> AfarNal {
+    if let Some((n, (width, height))) = session.shared.video.lock().unwrap().take() {
+        let len = n.bytes.len();
+        AfarNal {
+            width,
+            height,
+            bytes: Box::into_raw(n.bytes.into_boxed_slice()).cast(),
+            len,
+            source: n.ssrc,
+            time: n.timestamp,
+            order: n.order,
+            end: n.end_of_picture,
+        }
+    } else {
+        AfarNal {
+            width: 0,
+            height: 0,
+            bytes: ptr::null_mut(),
+            len: 0,
+            source: 0,
+            time: 0,
+            order: 0,
+            end: false,
+        }
+    }
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn afar_video_free_nal(n: AfarNal) {
+    if !n.bytes.is_null() {
+        unsafe { drop(Box::from_raw(ptr::slice_from_raw_parts_mut(n.bytes, n.len))) }
+    }
+}
+#[unsafe(no_mangle)]
+extern "C" fn afar_video_presented(session: &WatchSession) {
+    let mut state = session.shared.state.lock().unwrap();
+    if state.status == Status::WaitingForScreen {
+        state.status = Status::Live;
+    }
 }

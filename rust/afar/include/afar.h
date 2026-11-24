@@ -48,3 +48,9 @@ enum { AFAR_WHEEL_UP, AFAR_WHEEL_DOWN, AFAR_WHEEL_LEFT, AFAR_WHEEL_RIGHT };
 bool afar_desktop_scroll(const AfarWatch *, uint16_t x, uint16_t y, uint8_t direction);
 // Zero means the scalar has no supported text mapping.
 uint32_t afar_text_keysym(uint32_t scalar);
+
+AfarWatch *afar_desktop_start_high_performance(const char *host, uint16_t port, bool control);
+typedef struct { uint16_t width, height; uint8_t *bytes; size_t len; uint32_t source, time; uint16_t order; bool end; } AfarNal;
+AfarNal afar_video_take_nal(AfarWatch *);
+void afar_video_free_nal(AfarNal);
+void afar_video_presented(AfarWatch *);

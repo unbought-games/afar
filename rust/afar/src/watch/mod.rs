@@ -3,9 +3,10 @@ use crate::rfb::auth;
 pub use auth::{AuthPolicy, Credentials, LoginMethod, LoginResponse};
 mod desktop;
 mod ffi;
+mod high_performance;
 mod input;
 pub use input::{Input, Wheel, text_keysym};
-mod route;
+pub(crate) mod route;
 
 use crate::Endpoint;
 use std::{
@@ -14,7 +15,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::oneshot;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct LoginPrompt {
     pub peer: std::net::SocketAddr,
@@ -40,8 +41,9 @@ struct State {
     frame: Option<Frame>,
 }
 struct Shared {
+    video: Mutex<high_performance::Queue>,
+    host_key: Mutex<Option<[u8; 32]>>,
     state: Mutex<State>,
-    consumed: Notify,
     input: input::Queue,
     control: bool,
 }
@@ -56,12 +58,6 @@ impl Shared {
         state.status = Status::Checking;
         // Discard pending input before releasing keys and buttons already sent.
         self.input.push(Input::Release);
-    }
-
-    fn publish(&self, frame: Frame) {
-        let mut s = self.state.lock().unwrap();
-        s.status = Status::Live;
-        s.frame = Some(frame);
     }
 }
 
@@ -96,14 +92,26 @@ impl WatchSession {
         control: bool,
         policy: AuthPolicy,
     ) -> io::Result<Self> {
+        Self::start_mode(endpoint, control, policy, false)
+    }
+    pub fn start_high_performance(endpoint: Endpoint, control: bool) -> io::Result<Self> {
+        Self::start_mode(endpoint, control, AuthPolicy::AppleAccountOnly, true)
+    }
+    fn start_mode(
+        endpoint: Endpoint,
+        control: bool,
+        policy: AuthPolicy,
+        high_performance: bool,
+    ) -> io::Result<Self> {
         let shared = Arc::new(Shared {
+            video: Mutex::default(),
+            host_key: Mutex::default(),
             input: input::Queue::default(),
             control,
             state: Mutex::new(State {
                 status: Status::Connecting,
                 frame: None,
             }),
-            consumed: Notify::new(),
         });
         let (login, answer) = oneshot::channel();
         let (cancel, mut stop) = oneshot::channel();
@@ -116,6 +124,9 @@ impl WatchSession {
                         .enable_all()
                         .build()?;
                     runtime.block_on(async {
+                        if high_performance {
+                            return high_performance::run(endpoint, answer, worker.clone(), stop).await;
+                        }
                         let socket = tokio::select! {
                             biased;
                             _ = &mut stop => return Ok(()),
@@ -150,11 +161,7 @@ impl WatchSession {
                 .is_some_and(|tx| tx.send(credentials).is_ok())
     }
     pub fn take_frame(&self) -> Option<Frame> {
-        let frame = self.shared.state.lock().unwrap().frame.take();
-        if frame.is_some() {
-            self.shared.consumed.notify_one();
-        }
-        frame
+        self.shared.state.lock().unwrap().frame.take()
     }
     pub fn send_input(&self, input: Input) -> bool {
         let state = self.shared.state.lock().unwrap();
@@ -435,24 +442,31 @@ mod fixture_tests {
             }
             let first = wait(|| session.take_frame());
             assert_eq!((first.width, first.height), (64, 64));
-            assert!(
-                first
-                    .pixels
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .all(|p| p == &[0, 0, 255, 0])
-            );
-            let next = wait(|| session.take_frame());
-            for row in next.pixels.as_chunks::<256>().0 {
-                assert_eq!(&row[..128], &first.pixels[..128]);
-                assert!(
-                    row[128..]
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .all(|p| p == &[0, 255, 0, 0])
-                );
+            // The network worker may commit the second update before this
+            // consumer polls for the first time. Both snapshots must be coherent.
+            let initial_right: [u8; 4] = first.pixels[128..132].try_into().unwrap();
+            assert!(matches!(initial_right, [0, 0, 255, 0] | [0, 255, 0, 0]));
+            let verify = |frame: &Frame, right: [u8; 4]| {
+                for row in frame.pixels.as_chunks::<256>().0 {
+                    assert!(
+                        row[..128]
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .all(|pixel| *pixel == [0, 0, 255, 0])
+                    );
+                    assert!(
+                        row[128..]
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .all(|pixel| *pixel == right)
+                    );
+                }
+            };
+            verify(&first, initial_right);
+            if initial_right == [0, 0, 255, 0] {
+                verify(&wait(|| session.take_frame()), [0, 255, 0, 0]);
             }
             session.disconnect();
             wait(|| matches!(session.status(), Status::Closed(_)).then_some(()));
