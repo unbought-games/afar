@@ -18,9 +18,21 @@ authenticated its viewer with RSA-SRP and configured a 3840 × 2160 video stream
 with a 60 Hz target. The Mac decoder reported HEVC, 8-bit, chroma format 3.
 The receiving Mac counted 23.4 MB on UDP 5901 over eight seconds while the TCP
 connection received 480 bytes. These measurements belong to Apple's client.
-The Mini also accepted an Afar-generated 1280 × 720 video offer in a standalone
-run of its native negotiator. The [preview instructions](../../README.md#apple-high-performance-preview)
-track Afar's live-host validation separately.
+On November 24, Afar completed RSA-SRP and opened protected control against
+the already-locked Mini. Its first attempt closed on a UDP port refusal before
+the host had started video. During a subsequent attempt the host selected a
+zero maximum video bitrate and produced no video packets. Offering the native
+40, 60 and 100 Mbit/s tiers alongside Afar's original tiers enabled encoding.
+The observed single-stream offer delivered an ordinary HEVC parameter-set
+aggregate with no decoding-order field. Afar preserves its NAL bytes and uses
+RTP sequence order in this mode.
+
+The iOS simulator displayed the live desktop. Core Graphics on the Mini
+independently recorded the pointer moving during the viewer's swipes. The Mini
+reported 30 transmitted frames per second and about 20.6 Mbit/s in the sampled
+steady-state interval. A separate ARM64 Linux run decoded the same host with
+libavcodec. The [preview instructions](../../README.md#apple-high-performance-preview)
+describe the Docker networking setup and remaining device coverage.
 
 ## Locked-console reliability on macOS 26.3.1(a)
 

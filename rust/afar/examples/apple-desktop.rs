@@ -22,6 +22,10 @@ async fn main() -> io::Result<()> {
         return Ok(());
     }
     let check_input = args.last().is_some_and(|a| a == "--check-fixture-input");
+    let move_pointer = args.last().is_some_and(|a| a == "--move-pointer");
+    if move_pointer {
+        args.pop();
+    }
     if check_input {
         if !cfg!(all(target_os = "linux", feature = "linux-ffmpeg")) {
             return Err(io::Error::other(
@@ -63,7 +67,9 @@ async fn main() -> io::Result<()> {
     let session = peer.sign_in(pin, &args[2], &password).await?;
     drop(password);
     eprintln!("RSA-SRP verified");
-    let display = session.open_display(1280, 720, check_input).await?;
+    let display = session
+        .open_display(1280, 720, check_input || move_pointer)
+        .await?;
     eprintln!("Protected control active");
     let mut media = display.start_video().await?;
     let mut stdout = io::stdout().lock();
@@ -75,9 +81,19 @@ async fn main() -> io::Result<()> {
     #[cfg(all(target_os = "linux", feature = "linux-ffmpeg"))]
     let mut click_visible = false;
     let started = tokio::time::Instant::now();
-    let until = started + Duration::from_secs(6);
+    let mut until = started + Duration::from_secs(16);
     while let Ok(nal) = tokio::time::timeout_at(until, media.next_nal()).await {
-        let nal = nal?;
+        let nal = nal.inspect_err(|_| {
+            eprintln!(
+                "Video receive counters: {} datagrams, {} video packets, {} authenticated.",
+                media.stats().received_datagrams,
+                media.stats().video_packets,
+                media.stats().authenticated_packets
+            );
+        })?;
+        if nals == 0 {
+            until = tokio::time::Instant::now() + Duration::from_secs(6);
+        }
         #[cfg(all(target_os = "linux", feature = "linux-ffmpeg"))]
         if decoder.dimensions() != media.dimensions() {
             let (width, height) = media.dimensions();
@@ -97,6 +113,16 @@ async fn main() -> io::Result<()> {
                     .zip([85u8, 187, 34])
                     .all(|(a, b)| a.abs_diff(b) < 15);
             }
+        }
+        if move_pointer && matches!(nals, 30 | 100) {
+            let (width, height) = media.dimensions();
+            let (x, y) = if nals == 30 {
+                (width / 4, height / 4)
+            } else {
+                (width - width / 4, height - height / 3)
+            };
+            media.pointer(x, y, 0).await?;
+            eprintln!("Sent pointer move to ({x}, {y}).");
         }
         stdout.write_all(&[0, 0, 0, 1])?;
         stdout.write_all(&nal.bytes)?;

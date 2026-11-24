@@ -45,6 +45,8 @@ impl ControlWriter {
 }
 #[derive(Default, Clone, Copy)]
 pub struct VideoStats {
+    pub received_datagrams: u64,
+    pub video_packets: u64,
     pub authenticated_packets: u64,
     pub authenticated_bytes: u64,
     pub refresh_requests: u64,
@@ -178,6 +180,20 @@ impl VideoSession {
     pub fn dimensions(&self) -> (u16, u16) {
         *self.geometry.borrow()
     }
+    // The first RTCP report can reach the Mac before AVConference binds its
+    // UDP port. The OS can deliver that ICMP refusal on the next send or recv.
+    // Keep waiting under the existing first-video deadline in that case.
+    fn startup_datagram<T>(&self, result: io::Result<T>) -> io::Result<Option<T>> {
+        match result {
+            Err(e)
+                if self.stats.authenticated_packets == 0
+                    && e.kind() == io::ErrorKind::ConnectionRefused =>
+            {
+                Ok(None)
+            }
+            result => result.map(Some),
+        }
+    }
     pub async fn next_nal(&mut self) -> io::Result<VideoNal> {
         let expiry = self.last_video + Duration::from_secs(15);
         loop {
@@ -210,9 +226,8 @@ impl VideoSession {
             {
                 let mut fir = vec![0x80, 192, 0, 1];
                 fir.extend(self.ssrc.to_be_bytes());
-                self.udp
-                    .send(&self.feedback.encrypt_rtcp(&fir).map_err(io::Error::other)?)
-                    .await?;
+                let encrypted = self.feedback.encrypt_rtcp(&fir).map_err(io::Error::other)?;
+                self.startup_datagram(self.udp.send(&encrypted).await)?;
                 self.video.request_refresh = false;
                 self.last_refresh = Some(now);
                 self.stats.refresh_requests += 1;
@@ -224,7 +239,7 @@ impl VideoSession {
                     .feedback
                     .encrypt_rtcp(&report)
                     .map_err(io::Error::other)?;
-                self.udp.send(&enc).await?;
+                self.startup_datagram(self.udp.send(&enc).await)?;
                 self.next_report = now + Duration::from_secs(1);
             }
             let Ok(size) = time::timeout_at(
@@ -237,10 +252,15 @@ impl VideoSession {
             else {
                 continue;
             };
-            let wire = &self.datagram[..size?];
+            let Some(size) = self.startup_datagram(size)? else {
+                continue;
+            };
+            self.stats.received_datagrams += 1;
+            let wire = &self.datagram[..size];
             if wire.len() < 22 || wire[1] & 127 != 100 || wire[0] >> 6 != 2 {
                 continue;
             }
+            self.stats.video_packets += 1;
             let source = u32::from_be_bytes(wire[8..12].try_into().unwrap());
             let authenticated = if let Some(receiver) = self.receivers.get_mut(&source) {
                 let Ok(data) = receiver.decrypt_rtp(wire) else {

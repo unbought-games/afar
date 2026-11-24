@@ -81,10 +81,18 @@ Linux with Python cryptography, OpenSSL 3 and an FFmpeg build with libx265.
 For Apple app UI tests, run `e2e/apple_media_fixture.py --port 15940 --strips 4`
 and set `TEST_RUNNER_AFAR_MEDIA_FIXTURE_PORT=15940` on the test run.
 
-The simulator, Mac app and native ARM64 Linux client have displayed and
-controlled the test server. The Mini's Apple media negotiator accepted Afar's
-1280 × 720 HEVC offer. Authenticated video and input at the real Mini's locked
-console still require a live acceptance run before making this mode the default.
+Afar displayed the real Mini's locked console in the iOS simulator at
+1280 × 720. The Mini reported about 30 transmitted frames per second during
+the check, and its pointer moved with the viewer's swipes. The native ARM64
+Linux example also authenticated to the Mini and decoded live video through
+libavcodec. For Docker Desktop validation, a local relay carried the encrypted
+traffic across the container's port-translating NAT. A native Linux viewer
+needs a return path to its fixed UDP media port. Use `--move-pointer` on the
+headless example to exercise input without clicking or typing.
+
+The physical iPhone and the locked-to-unlocked transition still need a live
+check. The Mac app, simulator and Linux viewer also have synthetic video and
+input coverage for development.
 
 ## Design
 

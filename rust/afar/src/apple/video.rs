@@ -1,4 +1,5 @@
-//! Apple sends a decoding-order number even on continuation fragments.
+//! Multi-strip HEVC carries explicit decoding order. A single-stream Mac can
+//! send ordinary RFC 7798 aggregates and fragments without that field.
 //! Parse only authenticated RTP payloads. A missing fragment invalidates its NAL.
 use super::invalid;
 use std::{collections::HashMap, io};
@@ -20,6 +21,10 @@ struct Fragment {
 #[derive(Default)]
 pub(super) struct Depacketizer {
     parts: HashMap<u32, Fragment>,
+    // The Mini omits DONL when sending a single HEVC stream. Its initial
+    // parameter-set aggregate unambiguously identifies the layout.
+    no_don_source: Option<u32>,
+    local_order: u16,
 }
 impl Depacketizer {
     pub fn packet(&mut self, p: &[u8]) -> io::Result<Vec<VideoNal>> {
@@ -40,32 +45,59 @@ impl Depacketizer {
         };
         let payload = p
             .get(offset..p.len().saturating_sub(padding))
-            .filter(|v| v.len() >= 4)
+            .filter(|v| v.len() >= 2)
             .ok_or_else(|| invalid("Invalid HEVC RTP payload."))?;
         let mark = p[1] & 128 != 0;
         let seq = u16::from_be_bytes([p[2], p[3]]);
         let time = u32::from_be_bytes(p[4..8].try_into().unwrap());
         let ssrc = u32::from_be_bytes(p[8..12].try_into().unwrap());
-        let nal = |order, bytes, end_of_picture| VideoNal {
-            timestamp: time,
-            ssrc,
-            order,
-            bytes,
-            end_of_picture,
-        };
         let kind = (payload[0] >> 1) & 63;
+        if kind == 48 && self.no_don_source.is_none() && parameter_sets_without_don(payload) {
+            self.no_don_source = Some(ssrc);
+        }
+        if self.no_don_source.is_some_and(|source| source != ssrc) {
+            return Err(invalid(
+                "Unexpected source in a single-stream HEVC session.",
+            ));
+        }
+        let explicit_order = self.no_don_source.is_none();
+        let order_at = |offset: usize| -> io::Result<u16> {
+            if !explicit_order {
+                return Ok(0);
+            }
+            let bytes = payload
+                .get(offset..offset + 2)
+                .ok_or_else(|| invalid("Truncated HEVC decoding order."))?;
+            Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
+        };
+        let mut nal = |wire_order, bytes, end_of_picture| {
+            let order = if explicit_order {
+                wire_order
+            } else {
+                let order = self.local_order;
+                self.local_order = order.wrapping_add(1);
+                order
+            };
+            VideoNal {
+                timestamp: time,
+                ssrc,
+                order,
+                bytes,
+                end_of_picture,
+            }
+        };
         match kind {
             0..=47 => {
                 self.parts.remove(&ssrc);
-                let order = u16::from_be_bytes([payload[2], payload[3]]);
+                let order = order_at(2)?;
                 let mut bytes = payload[..2].to_vec();
-                bytes.extend(&payload[4..]);
+                bytes.extend(&payload[if explicit_order { 4 } else { 2 }..]);
                 Ok(vec![nal(order, bytes, mark)])
             }
             48 => {
                 self.parts.remove(&ssrc);
-                let mut order = u16::from_be_bytes([payload[2], payload[3]]);
-                let mut rest = &payload[4..];
+                let mut order = order_at(2)?;
+                let mut rest = &payload[if explicit_order { 4 } else { 2 }..];
                 let mut nals = Vec::new();
                 while !rest.is_empty() {
                     let len = rest
@@ -84,11 +116,12 @@ impl Depacketizer {
                 Ok(nals)
             }
             49 => {
-                if payload.len() < 6 {
+                let prefix = if explicit_order { 5 } else { 3 };
+                if payload.len() <= prefix {
                     return Err(invalid("Truncated HEVC fragment."));
                 }
                 let flags = payload[2];
-                let order = u16::from_be_bytes([payload[3], payload[4]]);
+                let order = order_at(3)?;
                 if flags & 0x80 != 0 {
                     if flags & 0x40 != 0
                         || (!self.parts.contains_key(&ssrc) && self.parts.len() >= 4)
@@ -96,7 +129,7 @@ impl Depacketizer {
                         return Err(invalid("Invalid HEVC fragment start."));
                     }
                     let mut bytes = vec![(payload[0] & 0x81) | ((flags & 63) << 1), payload[1]];
-                    bytes.extend(&payload[5..]);
+                    bytes.extend(&payload[prefix..]);
                     self.parts.insert(
                         ssrc,
                         Fragment {
@@ -115,10 +148,10 @@ impl Depacketizer {
                     self.parts.remove(&ssrc);
                     return Ok(Vec::new());
                 }
-                if part.data.len() + payload.len() - 5 > MAX_NAL {
+                if part.data.len() + payload.len() - prefix > MAX_NAL {
                     return Err(invalid("HEVC frame exceeds decode budget."));
                 }
-                part.data.extend(&payload[5..]);
+                part.data.extend(&payload[prefix..]);
                 part.next = seq.wrapping_add(1);
                 if flags & 0x40 != 0 {
                     let part = self.parts.remove(&ssrc).unwrap();
@@ -130,6 +163,22 @@ impl Depacketizer {
             _ => Err(invalid("Unsupported HEVC packetization.")),
         }
     }
+}
+
+fn parameter_sets_without_don(payload: &[u8]) -> bool {
+    let mut rest = &payload[2..];
+    for kind in [32, 33, 34] {
+        let Some(len) = rest.split_off(..2) else {
+            return false;
+        };
+        let Some(nal) = rest.split_off(..usize::from(u16::from_be_bytes([len[0], len[1]]))) else {
+            return false;
+        };
+        if nal.len() < 2 || (nal[0] >> 1) & 63 != kind || nal[1] & 7 == 0 {
+            return false;
+        }
+    }
+    rest.is_empty()
 }
 
 const REORDER_WAIT: std::time::Duration = std::time::Duration::from_millis(24);
@@ -185,7 +234,19 @@ impl VideoQueue {
         let mut seq = q.next.unwrap();
         let mut complete = Vec::new();
         while let Some(packet) = q.packets.remove(&seq) {
-            complete.extend(self.depacketizer.packet(&packet)?);
+            let previous = self.depacketizer.no_don_source;
+            let nals = self.depacketizer.packet(&packet)?;
+            if previous != self.depacketizer.no_don_source {
+                // A late parameter-set aggregate can establish the wire layout
+                // after earlier packets were lost. Start a clean ordering epoch.
+                complete.clear();
+                self.pending.clear();
+                self.pending_bytes = 0;
+                self.gap_since = None;
+                self.next = None;
+                self.need_sync = true;
+            }
+            complete.extend(nals);
             seq = seq.wrapping_add(1);
             q.gap_since = None;
         }
@@ -287,6 +348,39 @@ mod tests {
         v.extend(order.to_be_bytes());
         v.push(1);
         v
+    }
+    #[test]
+    fn single_stream_uses_rtp_sequence_and_preserves_all_hevc_bytes() {
+        let mut queue = VideoQueue::default();
+        let now = tokio::time::Instant::now();
+        let mut send = |seq, payload: &[u8]| {
+            let mut p = packet(seq, 0, 0);
+            p.truncate(12);
+            p.extend(payload);
+            queue.insert(&p, now).unwrap();
+        };
+        send(1, &[2, 1, 0xcc, 0xdd, 1]); // video preceding the first complete configuration
+        send(
+            2,
+            &[96, 1, 0, 3, 64, 1, 11, 0, 3, 66, 1, 12, 0, 3, 68, 1, 13],
+        );
+        send(4, &[98, 1, 0x40 | 19, 24, 25]);
+        send(3, &[98, 1, 0x80 | 19, 21, 22, 23]);
+        send(5, &[2, 1, 42]);
+        for (order, bytes) in [
+            vec![64, 1, 11],
+            vec![66, 1, 12],
+            vec![68, 1, 13],
+            vec![38, 1, 21, 22, 23, 24, 25],
+            vec![2, 1, 42],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let n = queue.take(now).unwrap().unwrap();
+            assert_eq!(n.order, order as u16);
+            assert_eq!(n.bytes, bytes);
+        }
     }
     #[test]
     fn reorders_across_wrap_and_requests_a_sync_picture_after_loss() {

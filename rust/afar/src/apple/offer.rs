@@ -123,7 +123,11 @@ fn capabilities(video: Option<Video>, audio: Option<Audio>, call: Uuid) -> io::R
         tiers: [
             (0, 6_000_000, Some(131072)),
             (0, 20_000_000, Some(98304)),
+            // The Mac chooses its maximum HEVC bitrate from these discrete tiers.
+            (0, 40_000_000, Some(12288)),
+            (0, 60_000_000, Some(262144)),
             (0, 75_000_000, Some(524288)),
+            (0, 100_000_000, Some(1048576)),
             (4074, 0, Some(16384)),
         ]
         .into_iter()

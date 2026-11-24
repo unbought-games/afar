@@ -104,6 +104,7 @@ class Fixture(socketserver.StreamRequestHandler):
         return p[2:2 + num(p[:2])]
 
     def handle(self):
+        video = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             self.request.settimeout(35)
             wrap = self.login()
@@ -154,7 +155,10 @@ class Fixture(socketserver.StreamRequestHandler):
             reply(bytes([0, 0, 0, 1]) + bytes(4) + u16(1280) + u16(720) + u32(0x451)
                   + u16(len(layout)) + layout, 2)
             assert self.record()[0] == 9 and self.record()[0] == 3
-            video = self.server.video
+            # The Mini binds the UDP endpoint after processing the offer. Let
+            # the viewer send its first report while the port is still closed.
+            time.sleep(0.1)
+            video.bind(("127.0.0.1", self.server.server_address[1] + 1))
             video.settimeout(12)
             def key_material(material, label, size):
                 iv = num(material[32:] + bytes(2)) ^ (label << 64)
@@ -202,13 +206,14 @@ class Fixture(socketserver.StreamRequestHandler):
                     slot = frame % self.server.strips if kind < 32 else 0
                     source = 0x12345678 + slot
                     timestamp = order * 3000
+                    don = u16(order) if self.server.strips == 4 else b""
                     if len(nal) < 1000:
-                        packets = [nal[:2] + u16(order) + nal[2:]]
+                        packets = [nal[:2] + don + nal[2:]]
                     else:
                         chunks = [nal[i:i+1000] for i in range(2, len(nal), 1000)]
                         packets = [bytes([(nal[0] & 0x81) | 98, nal[1],
                                           kind | (128 if j == 0 else 0) | (64 if j + 1 == len(chunks) else 0)])
-                                   + u16(order) + chunk for j, chunk in enumerate(chunks)]
+                                   + don + chunk for j, chunk in enumerate(chunks)]
                     for j, payload in enumerate(packets):
                         seq = sequences[slot]
                         header = bytes([0x80, 100 | (128 if j+1 == len(packets) else 0)]) + u16(seq) + u32(timestamp) + u32(source)
@@ -224,6 +229,8 @@ class Fixture(socketserver.StreamRequestHandler):
                     print("Sent first synthetic video sequence", flush=True)
         except (EOFError, BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
+        finally:
+            video.close()
 
 
 def main():
@@ -237,14 +244,18 @@ def main():
         stream = subprocess.check_output(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", source,
                                           "-vf", "format=yuv444p", "-frames:v", "8", "-c:v", "libx265", "-x265-params",
                                           "pools=none:frame-threads=1:bframes=0:log-level=error", "-f", "hevc", "pipe:1"])
-        return [nal for nal in re.split(b"\x00\x00(?:\x00)?\x01", stream) if nal]
+        nals = [nal for nal in re.split(b"\x00\x00(?:\x00)?\x01", stream) if nal]
+        if args.strips == 1:
+            assert [(nal[0] >> 1) & 63 for nal in nals[:3]] == [32, 33, 34]
+            # The Mini sends these in a single AP with ordinary HEVC lengths.
+            aggregate = bytes([48 << 1, 1]) + b"".join(u16(len(n)) + n for n in nals[:3])
+            nals = [aggregate] + nals[3:]
+        return nals
 
-    with socketserver.TCPServer(("127.0.0.1", args.port), Fixture) as server, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+    with socketserver.TCPServer(("127.0.0.1", args.port), Fixture) as server:
         server.modulus = serialization.load_pem_parameters(params).parameter_numbers().p
         server.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         server.der = server.key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-        server.video = udp
-        udp.bind(("127.0.0.1", args.port + 1))
         server.strips = args.strips
         height = 720 if args.strips == 1 else 192
         server.nals = clip(f"testsrc2=size=1280x{height}:rate=24")

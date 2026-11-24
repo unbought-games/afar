@@ -50,10 +50,37 @@ final class WatchDesktopTests: XCTestCase {
             user.typeText(username)
         }
         let login = app.buttons["Sign In"]
+        #if targetEnvironment(simulator)
+        // A disposable simulator can receive this one login through its test
+        // runner's private FIFO. Fetch it only after verifying the live host key.
+        if !login.isEnabled, env["AFAR_MEDIA_USE_LOGIN_PIPE"] == "1" {
+            let path = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("afar-test-login").path
+            let fd = open(path, O_RDONLY | O_NOFOLLOW)
+            guard fd >= 0 else { throw NSError(domain: "Missing test login pipe", code: 1) }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? handle.close() }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFIFO,
+                  info.st_uid == getuid(), info.st_mode & 0o077 == 0 else {
+                throw NSError(domain: "Invalid test login pipe", code: 1)
+            }
+            var secret = try XCTUnwrap(try handle.read(upToCount: 4096))
+            defer { secret.resetBytes(in: secret.indices) }
+            if secret.last == 10 { secret.removeLast() }
+            let field = app.secureTextFields["Mac password"]
+            field.tap()
+            field.typeText(try XCTUnwrap(String(data: secret, encoding: .utf8)))
+        }
+        #endif
         guard login.isEnabled else { throw XCTSkip("No saved Screen Sharing login for this account on this device.") }
         login.tap()
         let desktop = app.descendants(matching: .any)["Remote desktop"]
-        XCTAssertTrue(desktop.waitForExistence(timeout: 40), "Expected a decoded frame from the selected Mac")
+        guard desktop.waitForExistence(timeout: 40) else { return XCTFail("Expected a decoded frame from the selected Mac") }
+        if env["AFAR_MEDIA_MOVE_POINTER"] == "1" {
+            dismissFixturePasswordPrompt(in: app)
+            desktop.swipeRight()
+            desktop.swipeLeft()
+        }
     }
 
     func testRustMacLoginAndIncrementalScreen() async throws {

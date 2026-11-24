@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")"
 port=${AFAR_MEDIA_FIXTURE_PORT:-15940}
 info=$(mktemp)
-"${PYTHON:-python3}" apple_media_fixture.py --port "$port" --strips 4 --openssl "${OPENSSL:-openssl}" >"$info" 2>&1 &
+"${PYTHON:-python3}" apple_media_fixture.py --port "$port" --strips "${AFAR_MEDIA_FIXTURE_STRIPS:-4}" --openssl "${OPENSSL:-openssl}" >"$info" 2>&1 &
 fixture=$!
 trap 'kill "$fixture" 2>/dev/null || true; rm -f "$info"' EXIT
 attempt=0
