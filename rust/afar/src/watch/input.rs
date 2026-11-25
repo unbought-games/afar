@@ -58,17 +58,25 @@ pub fn text_keysym(scalar: char) -> Option<u32> {
 }
 
 #[derive(Default)]
+struct Pending {
+    events: VecDeque<Input>,
+    generation: u64,
+}
+
+#[derive(Default)]
 pub(super) struct Queue {
-    events: Mutex<VecDeque<Input>>,
+    pending: Mutex<Pending>,
     ready: Notify,
 }
 
 impl Queue {
     pub fn push(&self, event: Input) -> bool {
-        let mut events = self.events.lock().unwrap();
+        let mut pending = self.pending.lock().unwrap();
         if event == Input::Release {
-            events.clear();
+            pending.events.clear();
+            pending.generation += 1;
         }
+        let events = &mut pending.events;
         if matches!(event, Input::Move(..)) && matches!(events.back(), Some(Input::Move(..))) {
             events.pop_back();
         }
@@ -80,10 +88,22 @@ impl Queue {
         true
     }
 
+    #[cfg(test)]
     pub async fn next(&self) -> Input {
+        self.next_event().await.1
+    }
+
+    pub fn current(&self, generation: u64) -> bool {
+        self.pending.lock().unwrap().generation == generation
+    }
+
+    pub async fn next_event(&self) -> (u64, Input) {
         loop {
-            if let Some(event) = self.events.lock().unwrap().pop_front() {
-                return event;
+            {
+                let mut pending = self.pending.lock().unwrap();
+                if let Some(event) = pending.events.pop_front() {
+                    return (pending.generation, event);
+                }
             }
             self.ready.notified().await;
         }

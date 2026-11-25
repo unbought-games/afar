@@ -12,14 +12,16 @@ python3 ard_server.py 5902 "$ARD_USERNAME" "$ARD_PASSWORD" &
 fixture_pid=$!
 python3 ard_server.py 5904 "$ARD_USERNAME" "$ARD_PASSWORD" --stall &
 stall_pid=$!
-trap 'kill "$fixture_pid" "$stall_pid" 2>/dev/null || true' EXIT
+python3 ard_server.py 5906 afar fixture-only --recovery &
+recovery_pid=$!
+trap 'kill "$fixture_pid" "$stall_pid" "$recovery_pid" 2>/dev/null || true' EXIT
 
 cargo test --locked --manifest-path ../rust/afar/Cargo.toml
 cargo test --locked --manifest-path ../rust/afar/Cargo.toml watch::fixture_tests -- --ignored --test-threads=1
 
 simulator=${SIMULATOR_UDID:-$(xcrun simctl list devices booted | grep -Eo '[0-9A-F-]{36}' | head -1)}
 
-TEST_RUNNER_VNC_E2E_STALL_PORT=5904 TEST_RUNNER_VNC_E2E_PORT=5901 TEST_RUNNER_VNC_E2E_PASSWORD="$VNC_PASSWORD" \
+TEST_RUNNER_AFAR_RECOVERY_FIXTURE_PORT=5906 TEST_RUNNER_VNC_E2E_STALL_PORT=5904 TEST_RUNNER_VNC_E2E_PORT=5901 TEST_RUNNER_VNC_E2E_PASSWORD="$VNC_PASSWORD" \
   TEST_RUNNER_VNC_E2E_ARD_PORT=5902 \
   TEST_RUNNER_VNC_E2E_ARD_USERNAME="$ARD_USERNAME" TEST_RUNNER_VNC_E2E_ARD_PASSWORD="$ARD_PASSWORD" \
   xcodebuild test -project ../VNC.xcodeproj -scheme VNC \

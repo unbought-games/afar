@@ -204,6 +204,11 @@ pub(super) struct VideoQueue {
     pub request_refresh: bool,
 }
 impl VideoQueue {
+    pub(super) fn refresh(&mut self) {
+        self.streams.clear();
+        self.depacketizer.parts.clear();
+        self.lost();
+    }
     fn lost(&mut self) {
         self.pending.clear();
         self.pending_bytes = 0;

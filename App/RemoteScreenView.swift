@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import CoreImage
+import Metal
 
 struct RemoteScreen: UIViewRepresentable {
     let session: DesktopSession
@@ -28,8 +30,19 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private static let scrollStep: CGFloat = 24
     private static let cursorSize: CGFloat = 10
 
+    private var displayedToken: UInt64?
     private let session: DesktopSession
-    private let imageLayer = CALayer()
+    #if targetEnvironment(simulator)
+    // Simulator Metal omits drawable presentation handlers. Match the image
+    // in the presentation tree on a subsequent display refresh instead.
+    private var imageLayer = CALayer()
+    private var submitted: DesktopFrame?
+    private var screenEpoch: UInt64?
+    #else
+    private let imageLayer = CAMetalLayer()
+    private let commands = MTLCreateSystemDefaultDevice()?.makeCommandQueue()
+    private lazy var compositor = commands.map { CIContext(mtlCommandQueue: $0, options: [.cacheIntermediates: false]) }
+    #endif
     private let cursorLayer = CALayer()
     private var zoom: CGFloat = 1
     private var displayLink: CADisplayLink?
@@ -48,6 +61,11 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         clipsToBounds = true
         isMultipleTouchEnabled = true
 
+        #if !targetEnvironment(simulator)
+        imageLayer.device = commands?.device
+        imageLayer.pixelFormat = .bgra8Unorm
+        imageLayer.framebufferOnly = false
+        #endif
         imageLayer.magnificationFilter = .nearest
         imageLayer.contentsGravity = .resize
         cursorLayer.backgroundColor = UIColor.white.cgColor
@@ -152,23 +170,73 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
-        if let frame = session.frame, (imageLayer.contents as AnyObject?) !== frame {
-            imageLayer.contents = frame
-            if accessibilityValue != "\(frame.width) × \(frame.height)" {
-                accessibilityValue = "\(frame.width) × \(frame.height)"
-            }
-            if accessibilityLabel == nil {
-                accessibilityLabel = "Remote desktop"
-                isAccessibilityElement = true
+        imageLayer.frame = viewport.contentFrame
+        #if targetEnvironment(simulator)
+        if let submitted, imageLayer.presentation()?.contents != nil {
+            if !didPresent(submitted.token) { screenEpoch = nil; displayedToken = nil }
+            self.submitted = nil
+        }
+        if let frame = session.frame, displayedToken != frame.token, !bounds.isEmpty {
+            let epoch = frame.token >> 32
+            if screenEpoch != epoch {
+                // This layer has never displayed another image. Its first
+                // presentation-tree contents therefore identify this exact frame.
+                let fresh = CALayer()
+                fresh.magnificationFilter = .nearest
+                fresh.contentsGravity = .resize
+                fresh.frame = viewport.contentFrame
+                layer.replaceSublayer(imageLayer, with: fresh)
+                imageLayer = fresh
+                screenEpoch = epoch
+                submitted = frame
+                imageLayer.contents = frame.image
+                displayedToken = frame.token
+            } else if submitted == nil {
+                submitted = frame
+                imageLayer.contents = frame.image
+                displayedToken = frame.token
             }
         }
-        imageLayer.frame = viewport.contentFrame
+        #else
+        if let frame = session.frame, displayedToken != frame.token, !bounds.isEmpty,
+           window?.windowScene?.activationState == .foregroundActive,
+           let commands, let compositor {
+            let size = CGSize(width: frame.image.width, height: frame.image.height)
+            if imageLayer.drawableSize != size { imageLayer.drawableSize = size }
+            if let drawable = imageLayer.nextDrawable(), let command = commands.makeCommandBuffer() {
+                displayedToken = frame.token
+                let image = CIImage(cgImage: frame.image)
+                compositor.render(image, to: drawable.texture, commandBuffer: command,
+                                  bounds: image.extent, colorSpace: CGColorSpaceCreateDeviceRGB())
+                let token = frame.token
+                drawable.addPresentedHandler { [weak self] drawable in
+                    let displayed = drawable.presentedTime > 0
+                    Task { @MainActor in
+                        if displayed { self?.didPresent(token) }
+                        else if self?.displayedToken == token { self?.displayedToken = nil }
+                    }
+                }
+                command.present(drawable)
+                command.commit()
+            }
+        }
 
+        #endif
         let size = Self.cursorSize
         cursorLayer.frame = CGRect(x: pointerPosition.x - size / 2, y: pointerPosition.y - size / 2,
                                    width: size, height: size)
 
         CATransaction.commit()
+    }
+
+    @discardableResult
+    private func didPresent(_ token: UInt64) -> Bool {
+        guard window?.windowScene?.activationState == .foregroundActive, session.presented(token) else { return false }
+        let size = session.framebufferSize
+        accessibilityValue = "\(Int(size.width)) × \(Int(size.height))"
+        accessibilityLabel = "Remote desktop"
+        isAccessibilityElement = true
+        return true
     }
 
     // MARK: Gestures

@@ -1,6 +1,15 @@
 import AfarCore
 import CoreGraphics
 import Foundation
+import os
+#if os(iOS)
+import Network
+#endif
+
+struct DesktopFrame: Sendable {
+    let image: CGImage
+    let token: UInt64
+}
 
 /// Serializes the Apple clients' access to one Rust worker and its frame queue.
 @MainActor
@@ -8,7 +17,7 @@ final class RustDesktopConnection: Identifiable {
     enum Update {
         case status(Int, String)
         case login(peer: String, method: DesktopLoginMethod)
-        case frame(CGImage)
+        case frame(DesktopFrame)
     }
 
     // Own the opaque pointer independently of the view and its polling task.
@@ -19,16 +28,39 @@ final class RustDesktopConnection: Identifiable {
     }
     private var handle: Handle?
 
-    private var usesVideo = false
-    private var decoderGeneration: UInt64?
-    private var decoder: HEVCDesktopDecoder?
+    private var decoder: DesktopVideoWorker?
     #if os(iOS)
+    private let monitor = NWPathMonitor()
+    private var lastPath: NWPath?
     init?(endpoint: Endpoint) {
         guard let pointer = afar_desktop_connect(endpoint.host, endpoint.port) else { return nil }
         handle = Handle(pointer)
+        monitor.pathUpdateHandler = { [weak self] path in
+            Task { @MainActor in
+                guard let self, let handle = self.handle else { return }
+                if self.lastPath.map({ $0 != path }) ?? (path.status != .satisfied) {
+                    afar_desktop_path_changed(handle.pointer, path.status == .satisfied)
+                }
+                self.lastPath = path
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "Afar.network-path"))
     }
+
     func prefer(_ mode: DisplayPreference) {
         if let handle { afar_desktop_prefer_size(handle.pointer, mode.width, mode.height, mode.backingWidth, mode.backingHeight) }
+    }
+
+    func observeBackground(_ background: Bool, seconds: Int) {
+        if let handle { afar_desktop_background(handle.pointer, background, Int32(clamping: seconds)) }
+    }
+
+    var backgroundLimitReached: Bool {
+        handle.map { afar_desktop_reason($0.pointer) == AFAR_BACKGROUND_LIMIT } ?? false
+    }
+
+    func observeActivity(_ active: Bool) {
+        if let handle { afar_desktop_activity(handle.pointer, active) }
     }
     #else
     init?(endpoint: Endpoint, control: Bool, highPerformance: Bool = false) {
@@ -40,7 +72,24 @@ final class RustDesktopConnection: Identifiable {
     }
     #endif
 
-    func close() { handle = nil }
+    func close() {
+        #if os(iOS)
+        monitor.cancel()
+        #endif
+        handle = nil
+    }
+
+    @discardableResult
+    func presented(_ token: UInt64) -> Bool {
+        var timing = AfarPresentation()
+        guard let handle else { return false }
+        guard afar_desktop_presented(handle.pointer, token, &timing) else {
+            return afar_watch_status(handle.pointer, nil, 0) == AFAR_LIVE
+        }
+        let visit = ["cold", "resume", "reconnect"][Int(timing.visit)]
+        Logger(subsystem: "com.ethanmick.vnc", category: "presentation").info("First presented frame visit=\(visit, privacy: .public) elapsed_ms=\(timing.total_ms) interaction_ms=\(timing.user_ms) ready_ms=\(timing.ready_ms)")
+        return true
+    }
 
     func confirm(_ method: DesktopLoginMethod, username: String, password: String) -> Bool {
         guard let handle, !password.utf8.contains(0) else { return false }
@@ -53,18 +102,18 @@ final class RustDesktopConnection: Identifiable {
         }
     }
 
+    func retry() {
+        if let handle { _ = afar_desktop_retry(handle.pointer) }
+    }
+
     func releaseInput() {
         if let handle { _ = afar_desktop_release(handle.pointer) }
     }
 
-    /// A status transition can pause input between UI polls. Only a rejected
-    /// event on a still-live connection requires the client to disconnect.
     @discardableResult
-    func send(_ event: (OpaquePointer) -> Bool, onFailure: () -> Void) -> Bool {
+    func send(_ event: (OpaquePointer) -> Bool) -> Bool {
         guard let handle else { return false }
-        if event(handle.pointer) { return true }
-        if afar_watch_status(handle.pointer, nil, 0) == AFAR_LIVE { onFailure() }
-        return false
+        return event(handle.pointer)
     }
 
     func observe(_ update: (Update) -> Void) async {
@@ -75,7 +124,7 @@ final class RustDesktopConnection: Identifiable {
             if previous != status {
                 let message = detail.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
                 if status == AFAR_CONFIRM_PEER {
-                    usesVideo = afar_desktop_uses_video(pointer)
+                    if afar_desktop_uses_video(pointer) { decoder = DesktopVideoWorker() }
                     let method: DesktopLoginMethod
                     switch Int(afar_desktop_login_method(pointer)) {
                     case AFAR_LOGIN_APPLE_ACCOUNT: method = .appleAccount
@@ -91,46 +140,42 @@ final class RustDesktopConnection: Identifiable {
                 previous = status
             }
             guard handle != nil, status != AFAR_CLOSED else { return }
-            if usesVideo, status == AFAR_WAITING_FRAME || status == AFAR_LIVE || status == AFAR_CHECKING {
+            var decodeSliceFull = false
+            if let decoder, [AFAR_WAITING_FRAME, AFAR_LIVE, AFAR_CHECKING, AFAR_VIDEO_PAUSED].contains(status) {
                 do {
-                    var newest: (CGImage, UInt64, UInt16, UInt16)?
-                    for _ in 0..<64 {
-                        let unit = afar_video_take_unit(pointer)
-                        let nal = unit.nal
+                    var batch = [DesktopVideoWorker.Unit]()
+                    for _ in 0..<32 {
+                        let nal = afar_video_take_nal(pointer)
                         guard let bytes = nal.bytes else { break }
-                        defer { afar_video_free_nal(nal) }
-                        let data = Data(bytes: bytes, count: nal.len)
-                        if decoderGeneration != unit.generation {
-                            decoder = HEVCDesktopDecoder(width: Int(nal.width), height: Int(nal.height))
-                            decoderGeneration = unit.generation
-                            newest = nil
-                        }
-                        guard let decoder else { continue }
-                        if let image = try decoder.consume(data, source: nal.source, time: nal.time, last: nal.end, singleImage: unit.single_image) {
-                            newest = (image, unit.generation, nal.width, nal.height)
-                        }
+                        batch.append(.init(data: Data(bytes: bytes, count: nal.len), width: nal.width,
+                                           height: nal.height, source: nal.source, time: nal.time,
+                                           end: nal.end, singleImage: nal.single_image, token: nal.token))
+                        afar_video_free_nal(nal)
                     }
-                    if let (image, round, width, height) = newest,
-                       afar_video_presented_frame(pointer, round, width, height, UInt16(image.width), UInt16(image.height)) {
-                        update(.frame(image))
+                    decodeSliceFull = batch.count == 32
+                    if !batch.isEmpty {
+                        let newest = try await decoder.decode(batch)
+                        guard !Task.isCancelled, handle?.pointer == pointer else { return }
+                        if let newest, afar_video_decoded(pointer, newest.token, UInt16(newest.image.width), UInt16(newest.image.height)) { update(.frame(newest)) }
                     }
                 } catch is HEVCDesktopDecoder.Recovery {
-                    afar_video_refresh(pointer)
+                    if handle?.pointer == pointer { afar_video_refresh(pointer) }
                 } catch {
                     update(.status(AFAR_CLOSED, error.localizedDescription))
                     return
                 }
-            } else if status == AFAR_LIVE {
+            } else if [AFAR_WAITING_FRAME, AFAR_LIVE, AFAR_CHECKING, AFAR_VIDEO_PAUSED].contains(status) {
                 let frame = afar_watch_take_frame(pointer)
                 if frame.pixels != nil {
                     guard let image = Self.image(frame) else {
                         update(.status(AFAR_CLOSED, "Couldn’t display the remote screen."))
                         return
                     }
-                    update(.frame(image))
+                    update(.frame(DesktopFrame(image: image, token: frame.token)))
                 }
             }
-            do { try await Task.sleep(for: .milliseconds(usesVideo ? 8 : (status == AFAR_LIVE ? 16 : 100))) }
+            if decodeSliceFull { await Task.yield(); continue }
+            do { try await Task.sleep(for: .milliseconds(decoder != nil ? 8 : ([AFAR_WAITING_FRAME, AFAR_LIVE, AFAR_CHECKING, AFAR_VIDEO_PAUSED].contains(status) ? 16 : 100))) }
             catch { return }
         }
     }
@@ -138,7 +183,7 @@ final class RustDesktopConnection: Identifiable {
     // Core Graphics retains this immutable Rust allocation until it finishes drawing.
     nonisolated private static func image(_ frame: AfarFrame) -> CGImage? {
         guard let provider = CGDataProvider(dataInfo: nil, data: frame.pixels, size: frame.length, releaseData: { @Sendable _, bytes, count in
-            afar_watch_free_frame(AfarFrame(width: 0, height: 0, pixels: UnsafeMutableRawPointer(mutating: bytes).assumingMemoryBound(to: UInt8.self), length: count))
+            afar_watch_free_frame(AfarFrame(width: 0, height: 0, pixels: UnsafeMutableRawPointer(mutating: bytes).assumingMemoryBound(to: UInt8.self), length: count, token: 0))
         }) else {
             afar_watch_free_frame(frame)
             return nil

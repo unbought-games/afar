@@ -18,7 +18,16 @@ final class DesktopConnectionTests: XCTestCase {
         dismissFixturePasswordPrompt(in: app)
         let screen = app.descendants(matching: .any)["Remote desktop"]
         XCTAssertTrue(screen.waitForExistence(timeout: 15), app.debugDescription)
+        try returnToDesktop(app)
         screen.tap()
+        if env["AFAR_MEDIA_PAUSE_ON_CLICK"] == "1" {
+            let warning = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'UDP'")).firstMatch
+            XCTAssertTrue(warning.waitForExistence(timeout: 30))
+            let keyboard = app.buttons["Show Keyboard"]
+            XCTAssertFalse(keyboard.exists && keyboard.isEnabled)
+            let active = expectation(for: NSPredicate(format: "exists == true AND enabled == true"), evaluatedWith: keyboard)
+            await fulfillment(of: [active], timeout: 20)
+        }
         try await waitForColor(0x22bb55, on: screen)
         let proof = XCTAttachment(screenshot: screen.screenshot())
         proof.name = "HEVC video decoded in Afar"
@@ -163,6 +172,7 @@ final class DesktopConnectionTests: XCTestCase {
                 print("Mac decoded canvas \(String(describing: desktop.value)) after \(orientation.rawValue)")
             }
         }
+        try returnToDesktop(app, backgroundSeconds: Double(env["AFAR_BACKGROUND_SECONDS"] ?? "") ?? 0)
         if env["AFAR_MEDIA_MOVE_POINTER"] == "1" {
             #if targetEnvironment(simulator)
             dismissFixturePasswordPrompt(in: app)
@@ -212,6 +222,104 @@ final class DesktopConnectionTests: XCTestCase {
         app.buttons["Hotkeys"].tap()
         app.buttons["Disconnect"].tap()
         XCTAssertTrue(app.buttons["Add Computer"].waitForExistence(timeout: 10))
+    }
+
+    private func returnToDesktop(_ app: XCUIApplication, backgroundSeconds: TimeInterval = 0) throws {
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8))
+        if backgroundSeconds > 0 { Thread.sleep(forTimeInterval: backgroundSeconds) }
+        app.activate()
+        let keyboard = app.buttons["Show Keyboard"]
+        let active = expectation(for: NSPredicate(format: "exists == true AND enabled == true"), evaluatedWith: keyboard)
+        wait(for: [active], timeout: 35)
+    }
+
+    func testPocketReturnAndReconnect() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["AFAR_RECOVERY_FIXTURE_PORT"] else { throw XCTSkip("Requires the recovery fixture.") }
+        let app = XCUIApplication()
+        app.launch()
+        app.terminate()
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://127.0.0.1:\(port)")))
+        let connect = app.buttons["review-connect"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 10))
+        connect.tap()
+        guard app.navigationBars["Sign in"].waitForExistence(timeout: 10) else {
+            return XCTFail("Expected the fixture login. " + app.debugDescription)
+        }
+        let credentials = ["VNC_E2E_ARD_USERNAME": "afar", "VNC_E2E_ARD_PASSWORD": "fixture-only"]
+        try signIn(app, env: credentials)
+        dismissFixturePasswordPrompt(in: app)
+        let screen = app.descendants(matching: .any)["Remote desktop"]
+        XCTAssertTrue(screen.waitForExistence(timeout: 15))
+        let shift = app.buttons["Shift"]
+        shift.tap()
+        XCTAssertTrue(shift.isSelected)
+        try returnToDesktop(app)
+        XCTAssertFalse(shift.isSelected)
+        XCTAssertTrue(showsIncrementalUpdate(screen.screenshot().image))
+        // The fixture closes TCP only after it receives the Escape key-down.
+        app.buttons["Escape"].tap()
+        XCTAssertTrue(app.navigationBars["Sign in"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Sign In"].isEnabled)
+        try signIn(app, env: credentials)
+        dismissFixturePasswordPrompt(in: app)
+        XCTAssertTrue(screen.waitForExistence(timeout: 15))
+        app.buttons["Escape"].tap()
+        XCTAssertTrue(app.navigationBars["Sign in"].waitForExistence(timeout: 10))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["Add Computer"].waitForExistence(timeout: 5))
+    }
+
+    func testDisconnectOnBackgroundPreference() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["AFAR_RECOVERY_FIXTURE_PORT"] else { throw XCTSkip("Requires the recovery fixture.") }
+        let app = XCUIApplication()
+        app.launch()
+        func select(_ title: String) {
+            let settings = app.buttons["Settings"]
+            XCTAssertTrue(settings.waitForExistence(timeout: 15))
+            settings.tap()
+            app.buttons["background-connection"].tap()
+            app.buttons[title].tap()
+            app.navigationBars["Settings"].buttons.firstMatch.tap()
+        }
+        select("Disconnect immediately")
+        app.terminate()
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://127.0.0.1:\(port)")))
+        let connect = app.buttons["review-connect"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 10))
+        connect.tap()
+        XCTAssertTrue(app.navigationBars["Sign in"].waitForExistence(timeout: 10))
+        try signIn(app, env: ["VNC_E2E_ARD_USERNAME": "afar", "VNC_E2E_ARD_PASSWORD": "fixture-only"])
+        dismissFixturePasswordPrompt(in: app)
+        XCTAssertTrue(app.buttons["Show Keyboard"].waitForExistence(timeout: 15))
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8))
+        app.activate()
+        XCTAssertTrue(app.buttons["Add Computer"].waitForExistence(timeout: 8))
+        select("Keep connected")
+    }
+
+    func testUnavailableVideo() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["AFAR_BLOCKED_VIDEO_PORT"] else { throw XCTSkip("Requires a control-only media fixture.") }
+        let app = XCUIApplication()
+        app.launch()
+        app.terminate()
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://127.0.0.1:\(port)")))
+        let connect = app.buttons["review-connect"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 10))
+        connect.tap()
+        guard app.navigationBars["Sign in"].waitForExistence(timeout: 10) else {
+            return XCTFail("Expected the fixture login. " + app.debugDescription)
+        }
+        try signIn(app, env: ["VNC_E2E_ARD_USERNAME": "afar", "VNC_E2E_ARD_PASSWORD": "fixture-only"])
+        dismissFixturePasswordPrompt(in: app)
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'UDP'")).firstMatch.waitForExistence(timeout: 25))
+        XCTAssertFalse(app.buttons["Show Keyboard"].exists)
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["Add Computer"].waitForExistence(timeout: 5))
     }
 
     func testControlLocalDesktop() async throws {
@@ -285,6 +393,7 @@ final class DesktopConnectionTests: XCTestCase {
         guard let port = env["VNC_E2E_STALL_PORT"] else { throw XCTSkip("Requires the stalled Mac fixture.") }
         let app = XCUIApplication()
         app.launch()
+        app.terminate()
         XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://127.0.0.1:\(port)")))
         let connect = app.buttons["review-connect"]
         XCTAssertTrue(connect.waitForExistence(timeout: 10))
@@ -301,12 +410,10 @@ final class DesktopConnectionTests: XCTestCase {
         wait(for: [recovered], timeout: 12)
         XCTAssertTrue(keyboard.isEnabled)
         XCTAssertTrue(waiting.waitForExistence(timeout: 15))
-        XCTAssertTrue(app.staticTexts["Connection lost"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["127.0.0.1 stopped responding."].exists)
+        XCTAssertTrue(app.navigationBars["Sign in"].waitForExistence(timeout: 25))
         XCTAssertFalse(keyboard.exists)
-        app.buttons["Reconnect"].tap()
-        XCTAssertTrue(app.navigationBars["Sign in"].waitForExistence(timeout: 10))
         try signIn(app, env: env)
+        dismissFixturePasswordPrompt(in: app)
         XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
     }
 
@@ -319,6 +426,7 @@ final class DesktopConnectionTests: XCTestCase {
         }
         let app = XCUIApplication()
         app.launch()
+        app.terminate()
         XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://\(address)")))
         let control = app.buttons["review-connect"]
         XCTAssertTrue(control.waitForExistence(timeout: 12))

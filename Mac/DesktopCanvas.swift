@@ -3,10 +3,9 @@ import AppKit
 import SwiftUI
 
 struct DesktopCanvas: NSViewRepresentable {
-    let image: CGImage
+    let image: DesktopFrame
     let connection: RustDesktopConnection
     let interactive: Bool
-    let inputFailed: () -> Void
 
     func makeNSView(context: Context) -> DesktopView {
         let view = DesktopView()
@@ -18,7 +17,6 @@ struct DesktopCanvas: NSViewRepresentable {
 
     func updateNSView(_ view: DesktopView, context: Context) {
         view.connection = connection
-        view.inputFailed = inputFailed
         view.interactive = interactive
         view.display(image)
     }
@@ -26,13 +24,13 @@ struct DesktopCanvas: NSViewRepresentable {
 
 final class DesktopView: NSView {
     weak var connection: RustDesktopConnection?
-    var inputFailed: () -> Void = {}
     var interactive = false {
         didSet {
             if oldValue && !interactive { releaseInput() }
         }
     }
 
+    private var token: UInt64 = 0
     private var image: CGImage?
     private var keys: [UInt16: UInt32] = [:]
     private var modifiers: NSEvent.ModifierFlags = []
@@ -43,7 +41,9 @@ final class DesktopView: NSView {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { interactive }
 
-    func display(_ frame: CGImage) {
+    func display(_ next: DesktopFrame) {
+        let frame = next.image
+        token = next.token
         guard image !== frame else { return }
         if let image, image.width != frame.width || image.height != frame.height { releaseInput() }
         image = frame
@@ -64,6 +64,7 @@ final class DesktopView: NSView {
         guard let image else { return }
         NSImage(cgImage: image, size: .zero).draw(in: desktopRect, from: .zero, operation: .copy,
                                                   fraction: 1, respectFlipped: true, hints: nil)
+        if window?.isVisible == true { connection?.presented(token) }
     }
 
     override func updateTrackingAreas() {
@@ -106,7 +107,7 @@ final class DesktopView: NSView {
 
     private func send(_ event: (OpaquePointer) -> Bool) {
         guard interactive else { return }
-        connection?.send(event, onFailure: inputFailed)
+        connection?.send(event)
     }
 
     // AppKit reports points with a top-left origin in this view. The remote

@@ -16,6 +16,19 @@ use tokio::{
     task::JoinHandle,
     time::{self, Instant},
 };
+// An ICMP refusal during encoder startup or a temporary loss of the datagram
+// route does not establish that the separate authenticated TCP channel died.
+fn datagram_path_unavailable(kind: io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::NetworkDown
+            | io::ErrorKind::NetworkUnreachable
+            | io::ErrorKind::HostUnreachable
+            | io::ErrorKind::AddrNotAvailable
+            | io::ErrorKind::NotConnected
+    )
+}
 fn crypto(key: &[u8; 46]) -> io::Result<Context> {
     Context::new(
         &key[..32],
@@ -86,6 +99,7 @@ pub struct VideoSession {
     writer: Arc<Mutex<ControlWriter>>,
     reader: Option<JoinHandle<io::Result<()>>>,
     grants: tokio::sync::watch::Receiver<Grant>,
+    grant_updates: tokio::sync::watch::Sender<Grant>,
     active: Grant,
     input_pixels: Option<(u16, u16)>,
     panel: Geometry,
@@ -98,6 +112,17 @@ pub struct VideoSession {
 
     control: bool,
 }
+const CONTROL_PROBE: [u8; 10] = [3, 0, 0, 0, 0, 0, 0, 1, 0, 1];
+
+fn video_encodings() -> Vec<u8> {
+    let encodings = [1010i32, 0x451, 0, -223, -224];
+    let mut list = vec![2, 0, 0, encodings.len() as u8];
+    for encoding in encodings {
+        list.extend(encoding.to_be_bytes());
+    }
+    list
+}
+
 impl AppleDisplay {
     pub async fn start_video(mut self) -> io::Result<VideoSession> {
         let offer = Arc::new(Offer::new(self.mode.backing.0, self.mode.backing.1)?);
@@ -129,14 +154,8 @@ impl AppleDisplay {
             let _ = socket2::SockRef::from(&udp).set_recv_buffer_size(2 * 1024 * 1024);
         }
 
-        let encodings = [1010i32, 0x451, 0, -223, -224];
-        let mut list = vec![2, 0, 0, encodings.len() as u8];
-        for e in encodings {
-            list.extend(e.to_be_bytes());
-        }
-        self.tx.send(&mut self.socket, &list).await?;
-        // Arm TCP metadata without pulling a full Raw desktop alongside video.
-        let request = [3, 0, 0, 0, 0, 0, 0, 1, 0, 1];
+        self.tx.send(&mut self.socket, &video_encodings()).await?;
+        let request = CONTROL_PROBE;
         self.tx.send(&mut self.socket, &request).await?;
         let auto = automatic_updates(self.mode.logical);
         self.tx.send(&mut self.socket, &auto).await?;
@@ -156,11 +175,14 @@ impl AppleDisplay {
             offer: offer.clone(),
         };
         let (updates, grants) = tokio::sync::watch::channel(active.clone());
-        let mut grant = active.clone();
+        let grant_updates = updates.clone();
         let mut has_apple_layout = false;
         let reader = tokio::spawn(async move {
             loop {
                 let record = rx.receive(&mut reader).await?;
+                // Serialize recovery offers and layout grants on the control writer.
+                let mut out = control_writer.lock().await;
+                let mut grant = updates.borrow().clone();
                 // The media answer is also used by hosts without a recognized layout.
                 // Once a layout arrives, an older answer cannot replace its geometry.
                 if grant.layout_revision == 0
@@ -177,7 +199,6 @@ impl AppleDisplay {
                             if record.len() != 52 {
                                 return Err(invalid("Malformed Mac control rekey."));
                             }
-                            let mut out = control_writer.lock().await;
                             rx.rotate(&record[20..])?;
                             out.records.rotate(&record[20..])?;
                         }
@@ -185,7 +206,6 @@ impl AppleDisplay {
                             let w = u16::from_be_bytes([record[8], record[9]]);
                             let h = u16::from_be_bytes([record[10], record[11]]);
                             if Geometry::new((w, h), (w, h)).is_some() {
-                                let mut out = control_writer.lock().await;
                                 grant.layout_revision += 1;
                                 if let Some(preferred) = out.pending_size.take() {
                                     let backing = if preferred.logical == (w, h) {
@@ -206,7 +226,6 @@ impl AppleDisplay {
                         0x451 => {
                             // macOS drops automatic updates across a login-window
                             // handoff, including when the display stays the same size.
-                            let mut out = control_writer.lock().await;
                             if let Some(mode) = Geometry::layout(&record) {
                                 has_apple_layout = true;
                                 out.pending_size = None;
@@ -240,6 +259,7 @@ impl AppleDisplay {
             writer,
             reader: Some(reader),
             grants,
+            grant_updates,
             active,
             input_pixels: None,
             panel: self.mode,
@@ -255,13 +275,61 @@ impl AppleDisplay {
     }
 }
 impl VideoSession {
+    /// Drop pre-return datagrams and incomplete pictures. Keep authenticated
+    /// replay windows, the negotiated packet format, and the control channel.
+    pub(crate) async fn refresh(&mut self) -> io::Result<()> {
+        // RTCP refresh alone does not wake a sleeping screensharingd capture
+        // worker. Declare viewer activity on the existing protected session.
+        let logical = self.active.mode.logical;
+        {
+            let mut writer = self.writer.lock().await;
+            writer.send(&video_encodings()).await?;
+            writer.send(&automatic_updates(logical)).await?;
+            writer.send(&CONTROL_PROBE).await?;
+        }
+        'drain: loop {
+            for _ in 0..256 {
+                match self.udp.try_recv(&mut *self.datagram) {
+                    Ok(_) => {}
+                    Err(e)
+                        if e.kind() == io::ErrorKind::WouldBlock
+                            || datagram_path_unavailable(e.kind()) =>
+                    {
+                        break 'drain;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            // A long suspension can fill the kernel queue. Yield between
+            // batches while draining the old generation on this same socket.
+            tokio::task::yield_now().await;
+        }
+        self.video.refresh();
+        self.video_deadline = Instant::now() + Duration::from_secs(15);
+        self.last_refresh = None;
+        Ok(())
+    }
+    pub(crate) async fn restart_video(&mut self) -> io::Result<()> {
+        let mut out = self.writer.lock().await;
+        let mut grant = self.grants.borrow().clone();
+        if grant.round != self.active.round {
+            return Ok(());
+        }
+        let (width, height) = grant.mode.backing;
+        let offer = Arc::new(Offer::new(width, height)?);
+        out.send(&offer.message).await?;
+        grant.offer = offer;
+        grant.round += 1;
+        self.grant_updates.send_replace(grant);
+        Ok(())
+    }
     pub fn stats(&self) -> VideoStats {
         self.stats
     }
     pub fn dimensions(&self) -> (u16, u16) {
         self.active.mode.backing
     }
-    pub(crate) fn await_late_resize(&mut self) {
+    pub(crate) fn await_late_video(&mut self) {
         self.video_deadline = Instant::now() + Duration::from_secs(15);
         self.request_refresh();
     }
@@ -319,7 +387,7 @@ impl VideoSession {
     // its UDP port. TCP still owns the session. Keep the existing media deadline.
     fn media_datagram<T>(result: io::Result<T>) -> io::Result<Option<T>> {
         match result {
-            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => Ok(None),
+            Err(e) if datagram_path_unavailable(e.kind()) => Ok(None),
             result => result.map(Some),
         }
     }
@@ -346,10 +414,8 @@ impl VideoSession {
                 self.video.request_refresh = true;
             }
             if now >= expiry {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "Mac did not deliver authenticated HEVC video.",
-                ));
+                return Err(crate::watch::Reason::VideoUnavailable.error(
+                    "The Mac did not deliver authenticated video. Check the UDP path for High Performance screen sharing."));
             }
             if self.video.request_refresh
                 && self
@@ -393,6 +459,7 @@ impl VideoSession {
                 continue;
             };
             let Some(size) = Self::media_datagram(size)? else {
+                time::sleep(Duration::from_millis(100)).await;
                 continue;
             };
             self.stats.received_datagrams += 1;

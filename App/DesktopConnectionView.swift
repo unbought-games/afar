@@ -5,32 +5,30 @@ struct DesktopConnectionView: View {
     @Bindable var model: DesktopConnectionModel
     @FocusState private var editingPassword: Bool
 
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.isEnabled) private var focused
+    @AppStorage("backgroundConnection") private var backgroundConnection = BackgroundConnection.keep
+
     var body: some View {
         ZStack {
             if let desktop = model.desktop {
                 SessionView(session: desktop, isRendering: model.hasFrame)
                     .opacity(model.hasFrame ? 1 : 0)
-                    .allowsHitTesting(model.hasFrame && model.status != AFAR_CHECKING)
-                    .disabled(!model.hasFrame || model.status == AFAR_CHECKING)
-                    .accessibilityHidden(!model.hasFrame || model.status == AFAR_CHECKING)
+                    .allowsHitTesting(model.hasFrame && model.status == AFAR_LIVE)
+                    .disabled(!model.hasFrame || model.status != AFAR_LIVE)
+                    .accessibilityHidden(!model.hasFrame || model.status != AFAR_LIVE)
             }
-            if model.lostConnection {
+            if model.status == AFAR_AWAITING_RETRY {
                 VStack(spacing: 16) {
-                    Text("Connection lost").font(.title.bold())
-                    Text("\(model.endpoint.host) stopped responding.")
-                        .multilineTextAlignment(.center)
-                    Button("Reconnect") {
-                        model.start()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    Button("Done") { model.finish(nil) }
-                }
-                .padding()
+                    Text(model.recoveryMessage).multilineTextAlignment(.center)
+                    Button("Try Again") { model.retry() }.buttonStyle(.borderedProminent)
+                    Button("Cancel") { model.finish(nil) }
+                }.padding()
             } else if model.hasFrame {
-                if model.status == AFAR_CHECKING {
+                if [AFAR_CHECKING, AFAR_RETRYING, AFAR_VIDEO_PAUSED].contains(model.status) {
                     VStack(spacing: 16) {
-                        ProgressView("Waiting for the computer…")
-                        Button("Disconnect") { model.finish(nil) }
+                        ProgressView(progressLabel)
+                        Button("Cancel") { model.finish(nil) }
                     }
                     .padding(24)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
@@ -49,10 +47,20 @@ struct DesktopConnectionView: View {
                 }
             }
         }
+        .onChange(of: phase, initial: true) { observeActivity() }
+        .onChange(of: focused) { observeActivity() }
+    }
+
+    private func observeActivity() {
+        model.observeActivity(active: phase == .active && focused, background: phase == .background,
+                              seconds: backgroundConnection.rawValue)
     }
 
     private var progressLabel: String {
         switch model.status {
+        case AFAR_CHECKING: "Waiting for the computer…"
+        case AFAR_RETRYING: "Reconnecting…"
+        case AFAR_VIDEO_PAUSED: model.recoveryMessage
         case AFAR_AUTHENTICATING: "Signing in…"
         case AFAR_WAITING_FRAME, AFAR_LIVE: "Opening desktop…"
         default: "Connecting to \(model.endpoint.host)…"

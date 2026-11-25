@@ -6,6 +6,31 @@ Use the [build order](README.md#what-order-to-build-this-in) to select one app o
 2. Add a repeatable check for that result and its relevant failure paths. The existing Swift tests cover x11vnc and simulated Apple type 30 login. Keep those passing as paths migrate, and verify new support against the real peer before claiming it.
 3. Apply the security, resource and lifecycle checks below to the behavior the increment exposes. Update the ledger with its tested scope and limitations. Use that build to decide what to tackle next.
 
+## Pocket recovery on iOS
+
+November 24, 2026. The iPhone and iPad app defaults to keeping the authenticated session when backgrounded. Settings also offers immediate disconnect and one- or five-minute limits. Rust applies an opted-in limit only when the scene enters the background. Focus loss, screen geometry changes and path notifications do not start that deadline. If iOS suspends the process, Rust checks elapsed time again on return. The OS or peer can independently end the transport. [Apple background execution](https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time)
+
+The following are individual debug-build observations on iOS 26.5 simulators. Times run from acceptance of the connect or return operation to the renderer’s presentation acknowledgment. Prompt time includes XCTest interaction. The simulator observes the frame in the Core Animation presentation tree. The physical build uses the Metal drawable’s presented handler.
+
+| Client and host | Visit | Elapsed | In login prompt |
+| --- | --- | ---: | ---: |
+| iPhone 17 Pro, loopback type 30 framebuffer | Cold | 2,895 ms | 2,314 ms |
+| Same, Home and return | Existing session | 29 ms | 0 ms |
+| Same, fixture closed TCP after Escape | Reconnected | 1,621 ms | 1,178 ms |
+| iPhone 17 Pro, loopback four-strip HEVC | Cold | 13,902 ms | 2,382 ms |
+| Same, Home and return | Existing session | 294 ms | 0 ms |
+| iPad Pro 11-inch (M5), physical Mac mini Mac16,10 on macOS 26.3.1 over Tailscale, High Performance | Cold | 10,250 ms | 2,487 ms |
+| Same, Home and return | Existing session | 362 ms | 0 ms |
+| Same, 52 seconds in background with Mini display asleep | Existing control session, restarted video | 6,579 ms | 0 ms |
+
+On the long visit, the Mini logged display sleep at 23:50:01 EST, a blocked capture at 23:50:16, display wake at 23:50:28 and media configuration at 23:50:33. Afar acknowledged presentation at 23:50:35. A wake and keyframe request alone had failed the preceding run. Afar can now negotiate fresh media keys on the authenticated control channel and continues accepting the original media until replacement packets authenticate. A single-stream fixture that withheld UDP for 27 seconds subsequently delivered the input-triggered green screen using its original keys.
+
+The framebuffer test compares the displayed pixels, sends input after return, forces a closed socket and explicitly signs in again. The protected-media fixture changes color when it receives a pointer press. The real Mini independently recorded pointer movement after the iPad resumed. The Standard display-sleep fixture exercises wake on the same socket followed by a persistent outage. Rust tests exercise a held key and button, offline retry and cancellation, incomplete messages across suspension, late presentation acknowledgments and changed authentication offers.
+
+Run the Standard fixtures with `e2e/test.sh`. For protected media, point `TEST_RUNNER_AFAR_MEDIA_FIXTURE_PORT` at `e2e/apple_media_fixture.py` and run `DesktopConnectionTests/testHighPerformanceVideo`. Pair the fixture’s `--pause-on-click` with `TEST_RUNNER_AFAR_MEDIA_PAUSE_ON_CLICK=1` to interrupt video while keeping TCP open. Pair `--block-video` with `TEST_RUNNER_AFAR_BLOCKED_VIDEO_PORT` for the cancelable initial wait. The selected-Mac test accepts `TEST_RUNNER_AFAR_BACKGROUND_SECONDS` to extend the Home interval. The `presentation` log category contains visit type, elapsed time, time in prompts and time to a coherent desktop, without endpoint or account identifiers.
+
+Physical iPhone lock/unlock and a physical Wi-Fi outage on this build remain pending.
+
 ## Build a compatibility ledger
 
 Record exact server version, host OS, configuration, offered security methods, selected protection, encodings, extensions, client OS/architecture, dependency versions and result. “Works with VNC” is not an actionable support claim.

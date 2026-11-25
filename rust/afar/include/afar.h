@@ -17,8 +17,8 @@ void afar_free_host(char *host);
 // All handle calls are serialized by the caller. Freeing a session cancels it.
 // Each returned frame owns its immutable pixel buffer until afar_watch_free_frame.
 typedef struct AfarWatch AfarWatch;
-enum { AFAR_CONNECTING, AFAR_CONFIRM_PEER, AFAR_AUTHENTICATING, AFAR_WAITING_FRAME, AFAR_LIVE, AFAR_CLOSED, AFAR_CHECKING };
-typedef struct { uint16_t width, height; uint8_t *pixels; size_t length; } AfarFrame;
+enum { AFAR_CONNECTING, AFAR_CONFIRM_PEER, AFAR_AUTHENTICATING, AFAR_WAITING_FRAME, AFAR_LIVE, AFAR_CLOSED, AFAR_CHECKING, AFAR_RETRYING, AFAR_AWAITING_RETRY, AFAR_VIDEO_PAUSED };
+typedef struct { uint16_t width, height; uint8_t *pixels; size_t length; uint64_t token; } AfarFrame;
 // Connect using the system network route and negotiate an interactive desktop.
 AfarWatch *afar_desktop_connect(const char *host, uint16_t port);
 void afar_desktop_prefer_size(const AfarWatch *, uint16_t width, uint16_t height, uint16_t backing_width, uint16_t backing_height);
@@ -54,11 +54,23 @@ bool afar_desktop_scroll(const AfarWatch *, uint16_t x, uint16_t y, uint8_t dire
 uint32_t afar_text_keysym(uint32_t scalar);
 
 AfarWatch *afar_desktop_start_high_performance(const char *host, uint16_t port, bool control);
-typedef struct { uint16_t width, height; uint8_t *bytes; size_t len; uint32_t source, time; uint16_t order; bool end; } AfarNal;
-typedef struct { AfarNal nal; uint64_t generation; bool single_image; } AfarVideoUnit;
-AfarVideoUnit afar_video_take_unit(AfarWatch *);
+typedef struct { uint16_t width, height; uint8_t *bytes; size_t len; uint32_t source, time; uint16_t order; bool end, single_image; uint64_t token; } AfarNal;
 AfarNal afar_video_take_nal(AfarWatch *);
 void afar_video_free_nal(AfarNal);
-void afar_video_refresh(AfarWatch *);
-void afar_video_presented(AfarWatch *);
-bool afar_video_presented_frame(AfarWatch *, uint64_t round, uint16_t width, uint16_t height, uint16_t decoded_width, uint16_t decoded_height);
+// Report scene focus and changes in the observed route, even when still online.
+// Negative seconds keeps the socket, zero explicitly disconnects on background.
+void afar_desktop_background(const AfarWatch *, bool background, int32_t seconds);
+bool afar_desktop_retry(const AfarWatch *);
+void afar_desktop_activity(const AfarWatch *, bool active);
+void afar_desktop_path_changed(const AfarWatch *, bool online);
+enum { AFAR_REASON_NONE, AFAR_INACTIVE, AFAR_NETWORK_CHANGED, AFAR_SCREEN_STALLED, AFAR_TRANSPORT_LOST,
+       AFAR_CREDENTIALS_REJECTED, AFAR_TRUST_CHANGED, AFAR_VIDEO_UNAVAILABLE, AFAR_PROTOCOL_ERROR, AFAR_CANCELLED, AFAR_BACKGROUND_LIMIT, AFAR_INPUT_RESET };
+uint8_t afar_desktop_reason(const AfarWatch *);
+// Token belongs to this handle. High bits identify the decoder epoch.
+// A decoder reports only a complete canvas using its final contributing NAL.
+void afar_video_refresh(const AfarWatch *);
+bool afar_video_decoded(const AfarWatch *, uint64_t token, uint16_t width, uint16_t height);
+enum { AFAR_COLD, AFAR_RESUME, AFAR_RECONNECT };
+typedef struct { uint8_t visit; uint64_t total_ms, user_ms, ready_ms; } AfarPresentation;
+// True once per visit, when this frame first reaches the client's display.
+bool afar_desktop_presented(const AfarWatch *, uint64_t token, AfarPresentation *);

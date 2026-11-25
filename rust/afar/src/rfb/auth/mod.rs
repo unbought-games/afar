@@ -21,7 +21,7 @@ pub enum LoginMethod {
 }
 
 impl AuthPolicy {
-    fn select(self, offered: &[u8]) -> io::Result<LoginMethod> {
+    pub(crate) fn select(self, offered: &[u8]) -> io::Result<LoginMethod> {
         use LoginMethod::{AppleAccount, VncPassword};
         let preference: &[LoginMethod] = match self {
             Self::AppleAccountOnly => &[AppleAccount],
@@ -91,7 +91,8 @@ impl Challenge {
             }
         }
         if stream.read_u32().await? != 0 {
-            return Err(io::Error::other(
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
                 "The server rejected the login. Check the credentials and screen sharing access.",
             ));
         }

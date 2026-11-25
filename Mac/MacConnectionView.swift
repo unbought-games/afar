@@ -13,18 +13,21 @@ struct MacConnectionView: View {
     @State private var loginMethod: DesktopLoginMethod?
     @State private var username = ""
     @State private var password = ""
-    @State private var image: CGImage?
+    @State private var image: DesktopFrame?
     @State private var error: String?
 
     var body: some View {
         ZStack {
             if let connection, let image {
-                DesktopCanvas(image: image, connection: connection, interactive: control && status == AFAR_LIVE) {
-                    stop(error: "Remote input stopped. Reconnect to continue.")
-                }
+                DesktopCanvas(image: image, connection: connection, interactive: control && status == AFAR_LIVE)
                 .overlay {
-                    if status == AFAR_CHECKING {
-                        ProgressView("Checking connection…")
+                    if status == AFAR_AWAITING_RETRY {
+                        VStack {
+                            Text(error ?? "Connection interrupted.")
+                            Button("Try Again") { connection.retry() }
+                        }.padding().background(.regularMaterial)
+                    } else if status == AFAR_CHECKING || status == AFAR_VIDEO_PAUSED {
+                        ProgressView(progressLabel)
                             .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
                     }
                 }
@@ -63,6 +66,9 @@ struct MacConnectionView: View {
                         Button("Sign In", action: signIn)
                             .keyboardShortcut(.defaultAction)
                             .disabled(!loginMethod.accepts(username: account, password: password))
+                    } else if status == AFAR_AWAITING_RETRY {
+                        Text(error ?? "Connection interrupted.")
+                        Button("Try Again") { connection?.retry() }
                     } else {
                         ProgressView(progressLabel).frame(maxWidth: .infinity)
                     }
@@ -90,11 +96,13 @@ struct MacConnectionView: View {
             await active.observe { update in
                 switch update {
                 case let .login(address, method):
+                    image = nil
                     peer = address
                     loginMethod = method
                     status = AFAR_CONFIRM_PEER
                 case let .status(code, detail):
                     status = code
+                    if code == AFAR_AWAITING_RETRY { error = detail }
                     if code == AFAR_CLOSED {
                         stop(error: detail.isEmpty ? "The screen sharing connection closed." : detail)
                     }
@@ -108,6 +116,7 @@ struct MacConnectionView: View {
         switch status {
         case AFAR_AUTHENTICATING: "Signing in…"
         case AFAR_WAITING_FRAME, AFAR_LIVE: "Waiting for the desktop…"
+        case AFAR_VIDEO_PAUSED: "Waiting for video. Check the Mac display and UDP network path."
         case AFAR_CHECKING: "Checking connection…"
         default: "Connecting…"
         }

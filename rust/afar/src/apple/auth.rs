@@ -79,7 +79,10 @@ fn field8<'a>(src: &mut &'a [u8]) -> io::Result<&'a [u8]> {
 fn sasl_payload(data: &[u8]) -> io::Result<&[u8]> {
     let mut fields = data;
     if take(&mut fields, 2)? != [0, 0] {
-        return Err(invalid("Mac rejected RSA-SRP login."));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Mac rejected RSA-SRP login. Check the account and screen sharing permissions.",
+        ));
     }
     let _step = take(&mut fields, 2)?;
     let outer = u16::from_be_bytes(take(&mut fields, 2)?.try_into().unwrap()) as usize;
@@ -201,7 +204,10 @@ pub(super) async fn sign_in(
         return Err(invalid("Mac server proof was invalid."));
     }
     if socket.read_u32().await? != 0 {
-        return Err(invalid("Mac rejected sign-in."));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Mac rejected sign-in. Check the account and screen sharing permissions.",
+        ));
     }
     let mut wrap = Zeroizing::new([0; 16]);
     wrap.copy_from_slice(&Sha256::digest(session_key.as_ref())[..16]);

@@ -7,7 +7,7 @@ final class DesktopConnectionModel: Identifiable {
     let endpoint: Endpoint
     let finish: (String?) -> Void
     private let library: ComputerLibrary
-    private let automaticLogin: Bool
+    private var automaticLogin: Bool
     private(set) var saved: SavedComputer?
     var username: String
     private(set) var savesPassword = false
@@ -21,7 +21,8 @@ final class DesktopConnectionModel: Identifiable {
     var fingerprint: String?
     var desktop: DesktopSession?
     var hasFrame = false
-    var lostConnection = false
+    var recoveryMessage = ""
+    private var active = true
     @ObservationIgnored private var observation: Task<Void, Never>?
     var account: String { username.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -101,7 +102,6 @@ final class DesktopConnectionModel: Identifiable {
 
     func start() {
         guard connection == nil else { return }
-        lostConnection = false
         guard let session = RustDesktopConnection(endpoint: endpoint) else {
             finish("Couldn’t start screen sharing. Try connecting again.")
             return
@@ -114,6 +114,15 @@ final class DesktopConnectionModel: Identifiable {
             }
             if self?.connection === session { self?.close() }
         }
+    }
+
+    func retry() { connection?.retry() }
+
+    func observeActivity(active: Bool, background: Bool, seconds: Int) {
+        self.active = active
+        connection?.observeBackground(background, seconds: seconds)
+        connection?.observeActivity(active)
+        if !active { desktop?.interrupted() }
     }
 
     func close() {
@@ -134,6 +143,10 @@ final class DesktopConnectionModel: Identifiable {
     private func receive(_ update: RustDesktopConnection.Update) {
         switch update {
         case let .login(identity, method):
+            defer { automaticLogin = false }
+            submitted = nil
+            hasFrame = false
+            desktop?.interrupted()
             let lines = identity.split(separator: "\n", maxSplits: 1)
             peerAddress = lines.first.map(String.init) ?? identity
             fingerprint = lines.count == 2 ? String(lines[1]) : nil
@@ -142,25 +155,18 @@ final class DesktopConnectionModel: Identifiable {
             status = AFAR_CONFIRM_PEER
             if let pinned = saved?.hostKey, pinned != fingerprint { return }
             selectAccount(method)
-            if automaticLogin, let fingerprint, saved?.hostKey == fingerprint,
+            if automaticLogin, active, let fingerprint, saved?.hostKey == fingerprint,
                savesPassword, !password.isEmpty {
                 confirm(method)
             }
-        case let .status(code, _):
+        case let .status(code, detail):
             if code == AFAR_CLOSED {
-                if hasFrame {
-                    lostConnection = true
-                } else {
-                    switch status {
-                    case AFAR_AUTHENTICATING:
-                        finish("Couldn’t sign in. Check your login details and screen sharing permissions.")
-                    case AFAR_WAITING_FRAME, AFAR_LIVE:
-                        finish("The computer didn’t share its screen. Check its screen sharing settings and try again.")
-                    default:
-                        finish("Couldn’t connect to \(endpoint.host). Check the address and make sure screen sharing is enabled.")
-                    }
-                }
+                let message = detail.isEmpty ? "The connection closed. Check the computer and try again." : detail
+                finish(connection?.backgroundLimitReached == true ? nil : message)
+                return
             }
+            if code == AFAR_AWAITING_RETRY || code == AFAR_VIDEO_PAUSED { recoveryMessage = detail }
+            if [AFAR_CHECKING, AFAR_RETRYING, AFAR_AWAITING_RETRY].contains(code) { desktop?.interrupted() }
             status = code
         case let .frame(image):
             desktop?.update(image)

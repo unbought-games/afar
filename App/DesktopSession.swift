@@ -11,7 +11,7 @@ final class DesktopSession {
     private(set) var pointer = CGPoint.zero
     private(set) var framebufferSize = CGSize.zero
     var heldModifiers: Set<Modifier> = []
-    @ObservationIgnored private(set) var frame: CGImage?
+    @ObservationIgnored private(set) var frame: DesktopFrame?
     @ObservationIgnored private var connection: RustDesktopConnection?
     private let finish: (String?) -> Void
 
@@ -20,14 +20,15 @@ final class DesktopSession {
         self.finish = finish
     }
 
-    func update(_ image: CGImage) {
+    func update(_ next: DesktopFrame) {
+        let image = next.image
         let size = CGSize(width: image.width, height: image.height)
         if size != framebufferSize {
             releaseInput()
             framebufferSize = size
             pointer = CGPoint(x: size.width / 2, y: size.height / 2)
         }
-        frame = image
+        frame = next
     }
 
     private var pendingSize: Task<Void, Never>?
@@ -46,6 +47,12 @@ final class DesktopSession {
                 self?.connection?.prefer(next)
             }
         }
+    }
+
+    func presented(_ token: UInt64) -> Bool { connection?.presented(token) ?? false }
+    func interrupted() {
+        frame = nil
+        heldModifiers = []
     }
 
     private var x: UInt16 { UInt16(clamping: Int(pointer.x.rounded())) }
@@ -115,9 +122,6 @@ final class DesktopSession {
 
     @discardableResult
     private func submit(_ action: (OpaquePointer) -> Bool) -> Bool {
-        connection?.send(action) {
-            detach()
-            finish("Remote input stopped. Reconnect to continue.")
-        } ?? false
+        connection?.send(action) ?? false
     }
 }

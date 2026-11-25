@@ -239,6 +239,8 @@ class Fixture(socketserver.StreamRequestHandler):
                             seq += 1
                         elif event[0] == 0x1c:
                             offset = 128 + num(event[10:12]) + 46
+                            if self.server.pause_on_click and clicked.is_set():
+                                continue  # Model a host that retains the previous media keys.
                             switches.put((granted, event[offset:offset + 46]))
                             capability = event[offset + 46:]
                             reply(bytes([0, 0, 0, 1]) + bytes(8) + u32(1010) + u16(len(capability)) + capability, seq)
@@ -254,10 +256,18 @@ class Fixture(socketserver.StreamRequestHandler):
                     gone.set()
 
             threading.Thread(target=observe_input, daemon=True).start()
+            if self.server.block_video:
+                gone.wait(35)
+                return
+            paused_on_click = False
             switches.put((mode, session_key))
             group = 0
             first = True
             while not gone.is_set():
+                if self.server.pause_on_click and clicked.is_set() and not paused_on_click:
+                    paused_on_click = True
+                    if gone.wait(27):
+                        break
                 while paused.is_set() and not gone.is_set():
                     time.sleep(0.05)
                 if not switches.empty():
@@ -341,6 +351,8 @@ def main():
     parser.add_argument("--resize", choices=("accept", "ignore", "late", "clamp", "pause"), default="accept")
     parser.add_argument("--check-edge", action="store_true")
     parser.add_argument("--single-session", action="store_true", help="Reject any replacement connection")
+    parser.add_argument("--block-video", action="store_true", help="Keep authenticated TCP open while withholding UDP video")
+    parser.add_argument("--pause-on-click", action="store_true", help="Withhold UDP for 27 seconds after the first pointer press")
     args = parser.parse_args()
     params = subprocess.check_output([args.openssl, "genpkey", "-genparam", "-algorithm", "DH", "-pkeyopt", "group:modp_4096"])
     @lru_cache(maxsize=16)
@@ -370,6 +382,8 @@ def main():
         if args.saved_computers_test:
             server.keys = [server.key, rsa.generate_private_key(public_exponent=65537, key_size=2048)]
             server.attempt = 0
+        server.pause_on_click = args.pause_on_click
+        server.block_video = args.block_video
         server.strips = args.strips
         server.frame_rate = 6 if args.saved_computers_test else 24
         server.clip = clip

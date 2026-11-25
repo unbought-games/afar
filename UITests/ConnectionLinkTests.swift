@@ -87,9 +87,9 @@ final class ConnectionLinkTests: XCTestCase {
 @MainActor
 func dismissFixturePasswordPrompt(in app: XCUIApplication) {
     // The system may present its password manager over the desktop after login.
-    let owners = [XCUIApplication(bundleIdentifier: "com.apple.SafariViewService"),
-                  XCUIApplication(bundleIdentifier: "com.apple.springboard"), app]
-    let deadline = Date.now.addingTimeInterval(4)
+    let owners = [app, XCUIApplication(bundleIdentifier: "com.apple.springboard"),
+                  XCUIApplication(bundleIdentifier: "com.apple.SafariViewService")]
+    let deadline = Date.now.addingTimeInterval(8)
     repeat {
         for owner in owners where owner.state != .notRunning {
             let dismiss = owner.buttons["Not Now"]

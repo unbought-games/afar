@@ -5,7 +5,10 @@ mod desktop;
 mod ffi;
 mod high_performance;
 mod input;
+mod recovery;
 pub use input::{Input, Wheel, text_keysym};
+use recovery::Recovery;
+pub use recovery::{Presentation, Reason, Visit};
 pub(crate) mod route;
 
 use crate::Endpoint;
@@ -22,6 +25,7 @@ pub struct LoginPrompt {
     pub method: LoginMethod,
 }
 pub struct Frame {
+    pub token: u64,
     pub width: u16,
     pub height: u16,
     pub pixels: Box<[u8]>,
@@ -34,9 +38,13 @@ pub enum Status {
     WaitingForScreen,
     Live,
     Checking,
+    Retrying,
+    AwaitingRetry(String),
+    WaitingForVideo,
     Closed(String),
 }
 struct State {
+    recovery: Recovery,
     status: Status,
     frame: Option<Frame>,
 }
@@ -47,18 +55,109 @@ struct Shared {
     state: Mutex<State>,
     input: input::Queue,
     control: bool,
+    changed: tokio::sync::watch::Sender<()>,
+    login: Mutex<Option<oneshot::Sender<LoginResponse>>>,
 }
 impl Shared {
+    fn new(control: bool) -> Self {
+        Self {
+            video: Mutex::default(),
+            preference: Mutex::default(),
+            host_key: Mutex::default(),
+            input: input::Queue::default(),
+            control,
+            changed: tokio::sync::watch::channel(()).0,
+            login: Mutex::default(),
+            state: Mutex::new(State {
+                recovery: Recovery::default(),
+                status: Status::Connecting,
+                frame: None,
+            }),
+        }
+    }
     fn set(&self, status: Status) {
         let mut s = self.state.lock().unwrap();
+        if matches!(s.status, Status::Closed(_)) {
+            return;
+        }
+        match &status {
+            Status::ConfirmPeer(_) => s.recovery.prompt_open(),
+            Status::Authenticating => s.recovery.prompt_closed(),
+            _ => {}
+        }
         s.status = status;
         s.frame = None;
     }
+
+    fn invalidate(&self, state: &mut State, reason: Reason) {
+        state.recovery.invalidate(reason);
+        state.frame = None;
+        state.status = Status::Checking;
+        self.input.push(Input::Release);
+        self.changed.send_replace(());
+    }
+    fn expire_background(&self, s: &mut State) -> bool {
+        if s.recovery
+            .background
+            .as_ref()
+            .is_some_and(|grace| grace.remaining().is_zero())
+        {
+            s.recovery.background = None;
+            s.recovery.invalidate(Reason::BackgroundLimit);
+            s.status = Status::Closed(String::new());
+            s.frame = None;
+            self.input.push(Input::Release);
+            self.changed.send_replace(());
+            return true;
+        }
+        false
+    }
+
+    async fn wait_for_close(&self, user: &mut oneshot::Receiver<()>) {
+        let mut changes = self.changed.subscribe();
+        loop {
+            let remaining = {
+                let mut s = self.state.lock().unwrap();
+                if matches!(s.status, Status::Closed(_)) || self.expire_background(&mut s) {
+                    return;
+                }
+                s.recovery
+                    .background
+                    .as_ref()
+                    .map(|grace| grace.remaining())
+            };
+            tokio::select! {
+                _ = &mut *user => return,
+                _ = changes.changed() => {},
+                _ = async {
+                    if let Some(delay) = remaining { tokio::time::sleep(delay).await }
+                    else { std::future::pending().await }
+                } => {}
+            }
+        }
+    }
+
     fn checking(&self) {
         let mut state = self.state.lock().unwrap();
-        state.status = Status::Checking;
-        // Discard pending input before releasing keys and buttons already sent.
-        self.input.push(Input::Release);
+        if state.status == Status::Live {
+            self.invalidate(&mut state, Reason::ScreenStalled);
+        }
+    }
+    fn waiting_for_video(&self, s: &mut State) {
+        if !matches!(s.status, Status::WaitingForVideo | Status::Closed(_)) {
+            self.invalidate(s, Reason::VideoUnavailable);
+            s.status = Status::WaitingForVideo;
+        }
+    }
+    fn epoch(&self) -> u32 {
+        self.state.lock().unwrap().recovery.epoch
+    }
+    fn active(&self) -> bool {
+        self.state.lock().unwrap().recovery.active
+    }
+    fn can_retry(&self) -> bool {
+        let s = self.state.lock().unwrap();
+        s.recovery.active && s.recovery.online && !matches!(s.status, Status::AwaitingRetry(_))
     }
 }
 
@@ -73,6 +172,7 @@ async fn deadline<T>(f: impl Future<Output = io::Result<T>>) -> io::Result<T> {
         })?
 }
 
+#[derive(Clone, Copy)]
 enum ConnectionProfile {
     Standard(AuthPolicy),
     HighPerformance,
@@ -84,8 +184,32 @@ enum Negotiated {
     Video(crate::apple::ApplePeer),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PeerIdentity {
+    Standard(std::net::SocketAddr, LoginMethod),
+    Protected([u8; 32]),
+}
+fn trust_changed() -> io::Error {
+    Reason::TrustChanged.error("The computer’s identity or sign-in method changed. Verify the computer before starting a new connection.")
+}
+
+impl Negotiated {
+    fn identity(&self) -> io::Result<PeerIdentity> {
+        match self {
+            Self::Video(peer) => Ok(PeerIdentity::Protected(peer.fingerprint())),
+            Self::Desktop(socket, challenge) => Ok(PeerIdentity::Standard(
+                socket.peer_addr()?,
+                challenge.method(),
+            )),
+        }
+    }
+}
 impl ConnectionProfile {
-    async fn negotiate(self, endpoint: &Endpoint) -> io::Result<Negotiated> {
+    async fn negotiate(
+        self,
+        endpoint: &Endpoint,
+        expected: Option<PeerIdentity>,
+    ) -> io::Result<Negotiated> {
         use crate::apple::ApplePeer;
         use tokio::net::TcpStream;
         let (mut socket, policy, allow_extensions) = match self {
@@ -93,7 +217,8 @@ impl ConnectionProfile {
                 return Ok(Negotiated::Video(ApplePeer::connect(endpoint).await?));
             }
             Self::Automatic => (
-                TcpStream::connect((endpoint.host.as_str(), endpoint.port)).await?,
+                TcpStream::connect((endpoint.host.as_str(), endpoint.port)).await
+                    .map_err(|_| Reason::TransportLost.error("Couldn’t reach the computer. Check its address and network connection."))?,
                 AuthPolicy::PreferAppleAllowVncPassword,
                 true,
             ),
@@ -108,6 +233,14 @@ impl ConnectionProfile {
         if apple && offers.contains(&33) {
             return Ok(Negotiated::Video(ApplePeer::from_offer(socket).await?));
         }
+        if let Some(expected) = expected {
+            let PeerIdentity::Standard(addr, method) = expected else {
+                return Err(trust_changed());
+            };
+            if socket.peer_addr()? != addr || policy.select(&offers).ok() != Some(method) {
+                return Err(trust_changed());
+            }
+        }
         let challenge = auth::challenge(&mut socket, policy, &offers).await?;
         Ok(Negotiated::Desktop(socket, challenge))
     }
@@ -115,7 +248,6 @@ impl ConnectionProfile {
 
 pub struct WatchSession {
     shared: Arc<Shared>,
-    login: Option<oneshot::Sender<LoginResponse>>,
     cancel: Option<oneshot::Sender<()>>,
 }
 
@@ -146,55 +278,116 @@ impl WatchSession {
         control: bool,
         profile: ConnectionProfile,
     ) -> io::Result<Self> {
-        let shared = Arc::new(Shared {
-            video: Mutex::default(),
-            preference: Mutex::default(),
-            host_key: Mutex::default(),
-            input: input::Queue::default(),
-            control,
-            state: Mutex::new(State {
-                status: Status::Connecting,
-                frame: None,
-            }),
-        });
-        let (login, answer) = oneshot::channel();
+        let shared = Arc::new(Shared::new(control));
         let (cancel, mut stop) = oneshot::channel();
         let worker = shared.clone();
         std::thread::Builder::new()
             .name("afar-watch".into())
             .spawn(move || {
-                let run = || -> io::Result<()> {
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()?;
-                    runtime.block_on(async {
-                        let negotiated = tokio::select! {
-                            biased;
-                            _ = &mut stop => return Ok(()),
-                            result = deadline(profile.negotiate(&endpoint)) => result?,
-                        };
-                        let (socket, challenge) = match negotiated {
-                            Negotiated::Video(peer) => return high_performance::run(peer, answer, worker.clone(), stop).await,
-                            Negotiated::Desktop(socket, challenge) => (socket, challenge),
-                        };
-                        let socket = tokio::select! {
-                            biased;
-                            _ = &mut stop => return Ok(()),
-                            result = authenticate(socket, challenge, answer, worker.clone()) => result?,
-                        };
-                        desktop::watch(socket, worker.clone(), stop).await
-                    })
-                };
-                let reason = run().err().map(|e| e.to_string()).unwrap_or_default();
-                worker.set(Status::Closed(reason));
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .and_then(|rt| {
+                        rt.block_on(run_session(&endpoint, profile, &worker, &mut stop))
+                    });
+                if let Err(error) = result {
+                    let mut state = worker.state.lock().unwrap();
+                    if !matches!(state.status, Status::Closed(_)) {
+                        state.recovery.reason = Reason::classify(&error);
+                        let detail = if state.recovery.reason == Reason::TransportLost {
+                            format!("The connection to the computer ended. Check the network and screen sharing, then try again. ({error})")
+                        } else { error.to_string() };
+                        state.status = Status::Closed(detail);
+                        state.frame = None;
+                    }
+                }
             })?;
         Ok(Self {
             shared,
-            login: Some(login),
             cancel: Some(cancel),
         })
     }
 
+    /// Local layout and display geometry changes do not constitute loss of focus.
+    pub fn observe_activity(&self, active: bool) {
+        let mut s = self.shared.state.lock().unwrap();
+        if s.recovery.active == active || matches!(s.status, Status::Closed(_)) {
+            return;
+        }
+        s.recovery.active = active;
+        if active
+            && s.recovery.ever_presented
+            && matches!(s.status, Status::Checking | Status::Retrying)
+        {
+            s.recovery.restart_clock();
+        }
+        if matches!(
+            s.status,
+            Status::Live | Status::Checking | Status::WaitingForScreen | Status::WaitingForVideo
+        ) {
+            self.shared.invalidate(&mut s, Reason::Inactive);
+        } else {
+            self.shared.changed.send_replace(());
+        }
+    }
+    /// Only a real transition to the background starts an optional user-selected
+    /// disconnect deadline. Focus changes leave the retention policy alone.
+    pub fn observe_background(&self, background: bool, limit: Option<Duration>) {
+        let mut s = self.shared.state.lock().unwrap();
+        if matches!(s.status, Status::Closed(_)) || self.shared.expire_background(&mut s) {
+            return;
+        }
+        if !background {
+            s.recovery.background = None;
+        } else if s.recovery.background.is_none() {
+            s.recovery.background = limit.map(recovery::BackgroundGrace::new);
+        }
+        self.shared.expire_background(&mut s);
+        self.shared.changed.send_replace(());
+    }
+
+    pub fn retry(&self) -> bool {
+        let mut s = self.shared.state.lock().unwrap();
+        if !matches!(s.status, Status::AwaitingRetry(_)) {
+            return false;
+        }
+        s.recovery.prompt_closed();
+        s.recovery.manual_retry();
+        s.status = Status::Retrying;
+        self.shared.changed.send_replace(());
+        true
+    }
+    /// An interface or availability change prompts revalidation on the same socket.
+    pub fn observe_path(&self, online: bool) {
+        let mut s = self.shared.state.lock().unwrap();
+        s.recovery.online = online;
+        if matches!(
+            s.status,
+            Status::Live | Status::Checking | Status::WaitingForScreen | Status::WaitingForVideo
+        ) {
+            self.shared.invalidate(&mut s, Reason::NetworkChanged);
+        } else {
+            self.shared.changed.send_replace(());
+        }
+    }
+    pub fn reason(&self) -> Reason {
+        self.shared.state.lock().unwrap().recovery.reason
+    }
+    pub fn presentation(&self) -> Option<Presentation> {
+        self.shared.state.lock().unwrap().recovery.presentation
+    }
+    pub fn presented(&self, token: u64) -> bool {
+        let mut s = self.shared.state.lock().unwrap();
+        if matches!(
+            s.status,
+            Status::WaitingForScreen | Status::Checking | Status::WaitingForVideo
+        ) && s.recovery.presented(token)
+        {
+            s.status = Status::Live;
+            return true;
+        }
+        false
+    }
     pub fn status(&self) -> Status {
         self.shared.state.lock().unwrap().status.clone()
     }
@@ -204,28 +397,54 @@ impl WatchSession {
 
     pub fn confirm_login(&mut self, credentials: LoginResponse) -> bool {
         self.cancel.is_some()
+            && self.shared.active()
             && matches!(self.status(), Status::ConfirmPeer(prompt) if prompt.method == credentials.method())
             && self
+                .shared
                 .login
+                .lock()
+                .unwrap()
                 .take()
                 .is_some_and(|tx| tx.send(credentials).is_ok())
+    }
+    /// Codec providers use the token of the final contributing NAL for a coherent canvas.
+    pub fn take_video_nal(&self) -> Option<(crate::apple::VideoNal, (u16, u16), u64)> {
+        self.shared.video.lock().unwrap().take()
+    }
+    pub fn video_decoded(&self, token: u64, pixels: (u16, u16)) -> bool {
+        let mut state = self.shared.state.lock().unwrap();
+        if !state.recovery.ready(token) {
+            return false;
+        }
+        self.shared.video.lock().unwrap().decoded = Some(pixels);
+        true
     }
     pub fn take_frame(&self) -> Option<Frame> {
         self.shared.state.lock().unwrap().frame.take()
     }
     pub fn send_input(&self, input: Input) -> bool {
-        let state = self.shared.state.lock().unwrap();
+        let mut state = self.shared.state.lock().unwrap();
         if self.cancel.is_none() || !self.shared.control || state.status != Status::Live {
             return false;
         }
         if matches!(input, Input::Button {button, ..} if !(1..=3).contains(&button)) {
             return false;
         }
-        self.shared.input.push(input)
+        if self.shared.input.push(input) {
+            return true;
+        }
+        // Losing a key-up or button-up would leave remote input latched.
+        self.shared.invalidate(&mut state, Reason::InputReset);
+        false
     }
 
     pub fn disconnect(&mut self) {
         if let Some(tx) = self.cancel.take() {
+            let mut state = self.shared.state.lock().unwrap();
+            state.recovery.invalidate(Reason::Cancelled);
+            state.status = Status::Closed(String::new());
+            state.frame = None;
+            self.shared.input.push(Input::Release);
             let _ = tx.send(());
         }
     }
@@ -234,6 +453,113 @@ impl WatchSession {
 impl Drop for WatchSession {
     fn drop(&mut self) {
         self.disconnect();
+    }
+}
+
+// Every new transport starts with a new one-shot login challenge. Only a
+// previously presented session may retry, and credentials never cross attempts.
+async fn run_session(
+    endpoint: &Endpoint,
+    profile: ConnectionProfile,
+    shared: &Arc<Shared>,
+    stop: &mut oneshot::Receiver<()>,
+) -> io::Result<()> {
+    let close = shared.wait_for_close(stop);
+    tokio::pin!(close);
+    let mut previous_peer = None;
+    let mut retried_initial_socket = false;
+    let mut observations = shared.changed.subscribe();
+    loop {
+        let (login, answer) = oneshot::channel();
+        *shared.login.lock().unwrap() = Some(login);
+        let (cancel, mut cancelled) = oneshot::channel();
+        let attempt = async {
+            let negotiated = tokio::select! {
+                biased;
+                _ = &mut cancelled => return Ok(()),
+                result = deadline(profile.negotiate(endpoint, previous_peer)) => result?,
+            };
+            let identity = negotiated.identity()?;
+            if previous_peer.is_some_and(|expected| expected != identity) {
+                return Err(trust_changed());
+            }
+            previous_peer = Some(identity);
+            match negotiated {
+                Negotiated::Video(peer) => {
+                    high_performance::run(peer, answer, shared.clone(), cancelled).await
+                }
+                Negotiated::Desktop(socket, challenge) => {
+                    let socket = tokio::select! {
+                        biased;
+                        _ = &mut cancelled => return Ok(()),
+                        result = authenticate(socket, challenge, answer, shared.clone()) => result?,
+                    };
+                    desktop::watch(socket, shared.clone(), cancelled).await
+                }
+            }
+        };
+        tokio::pin!(attempt);
+        let error = tokio::select! {
+            biased;
+            _ = &mut close => {
+                let _ = cancel.send(());
+                // A connected writer gets a short opportunity to release held input.
+                // Dropping the future also cancels login, negotiation or a stuck write.
+                drop(shared.login.lock().unwrap().take());
+                let _ = tokio::time::timeout(Duration::from_millis(150), attempt).await;
+                return Ok(());
+            }
+            result = &mut attempt => match result { Ok(()) => return Ok(()), Err(e) => e },
+        };
+        let delay = {
+            let mut s = shared.state.lock().unwrap();
+            if matches!(s.status, Status::Closed(_)) {
+                return Ok(());
+            }
+            let reason = Reason::classify(&error);
+            let delay = if s.status == Status::Connecting
+                && !s.recovery.ever_presented
+                && !retried_initial_socket
+                && reason == Reason::TransportLost
+            {
+                // A waking Mac can accept TCP and close it before its first
+                // challenge. No identity or password has been sent at this point.
+                retried_initial_socket = true;
+                Some(Duration::from_millis(250))
+            } else if s.status == Status::Authenticating {
+                None
+            } else {
+                s.recovery.retry_delay(reason)
+            };
+            if delay.is_some() {
+                s.status = Status::Retrying;
+            } else if s.recovery.ever_presented
+                && !matches!(reason, Reason::TrustChanged | Reason::Protocol)
+            {
+                s.recovery.invalidate(reason);
+                let message = if reason == Reason::TransportLost {
+                    "Couldn’t reach the computer. Check the network, then try again.".into()
+                } else {
+                    error.to_string()
+                };
+                s.recovery.prompt_open();
+                s.status = Status::AwaitingRetry(message);
+            } else {
+                return Err(error);
+            }
+            s.frame = None;
+            shared.input.push(Input::Release);
+            *shared.video.lock().unwrap() = Default::default();
+            delay
+        };
+        tokio::select! {
+            biased;
+            _ = &mut close => return Ok(()),
+            _ = async {
+                if let Some(delay) = delay { tokio::time::sleep(delay).await; }
+                while !shared.can_retry() { let _ = observations.changed().await; }
+            } => {}
+        }
     }
 }
 
@@ -280,6 +606,125 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn background_grace_is_opt_in_and_survives_focus_changes() {
+        let (cancel, mut stop) = oneshot::channel();
+        let session = WatchSession {
+            shared: Arc::new(Shared::new(true)),
+            cancel: Some(cancel),
+        };
+        session.observe_activity(false);
+        session.observe_background(true, None);
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        session.observe_background(false, None);
+        session.observe_activity(true);
+        assert!(!matches!(session.status(), Status::Closed(_)));
+
+        let minute = Some(Duration::from_secs(60));
+        session.observe_background(true, minute);
+        tokio::time::advance(Duration::from_secs(59)).await;
+        session.observe_background(false, minute);
+        assert!(!matches!(session.status(), Status::Closed(_)));
+        session.observe_background(true, minute);
+        session.observe_background(true, minute);
+        // The timer also ends the attempt if there is no foreground callback.
+        session.shared.wait_for_close(&mut stop).await;
+        assert_eq!(session.reason(), Reason::BackgroundLimit);
+        assert!(matches!(session.status(), Status::Closed(_)));
+    }
+
+    #[tokio::test]
+    async fn reconnect_refuses_weaker_offers_before_selecting_a_method() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let endpoint = Endpoint::parse(&addr.to_string()).unwrap();
+        for expected in [
+            PeerIdentity::Protected([1; 32]),
+            PeerIdentity::Standard(addr, LoginMethod::AppleAccount),
+        ] {
+            let peer = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                socket.write_all(b"RFB 003.008\n").await.unwrap();
+                socket.read_exact(&mut [0; 12]).await.unwrap();
+                socket.write_all(&[1, 2]).await.unwrap();
+                // No weaker auth selection or credentials on this socket.
+                assert_eq!(socket.read(&mut [0; 1]).await.unwrap(), 0);
+            };
+            let (result, ()) = tokio::join!(
+                ConnectionProfile::Automatic.negotiate(&endpoint, Some(expected)),
+                peer
+            );
+            assert_eq!(
+                Reason::classify(&result.err().unwrap()),
+                Reason::TrustChanged
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn offline_reconnect_waits_for_a_route_and_cancel_stops_login_or_backoff() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for restore in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = Endpoint::parse(&listener.local_addr().unwrap().to_string()).unwrap();
+            let shared = Arc::new(Shared::new(true));
+            let (cancel, mut stop) = oneshot::channel();
+            let mut session = WatchSession {
+                shared: shared.clone(),
+                cancel: Some(cancel),
+            };
+            // Previously presented connection, with an outage already reported.
+            {
+                let mut s = shared.state.lock().unwrap();
+                s.recovery.ever_presented = true;
+                s.recovery.online = false;
+            }
+            let peer = async {
+                drop(listener.accept().await.unwrap());
+                while session.status() != Status::Retrying {
+                    tokio::task::yield_now().await;
+                }
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(400), listener.accept())
+                        .await
+                        .is_err()
+                );
+                if restore {
+                    session.observe_path(true);
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    socket.write_all(b"RFB 003.008\n").await.unwrap();
+                    socket.read_exact(&mut [0; 12]).await.unwrap();
+                    socket.write_all(&[1, 2]).await.unwrap();
+                    assert_eq!(socket.read_u8().await.unwrap(), 2);
+                    socket.write_all(&[0; 16]).await.unwrap();
+                    while !matches!(session.status(), Status::ConfirmPeer(_)) {
+                        tokio::task::yield_now().await;
+                    }
+                    session.disconnect();
+                    assert_eq!(socket.read(&mut [0; 16]).await.unwrap(), 0);
+                } else {
+                    session.disconnect();
+                    session.observe_path(true);
+                }
+                assert_eq!(session.reason(), Reason::Cancelled);
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                        .await
+                        .is_err()
+                );
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(
+                    run_session(&endpoint, ConnectionProfile::Automatic, &shared, &mut stop),
+                    peer
+                )
+            })
+            .await
+            .expect("fixture did not complete the reconnect exchange");
+            result.unwrap();
+        }
+    }
     #[test]
     fn refuses_other_login_methods_without_sending_credentials() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -446,17 +891,23 @@ mod fixture_tests {
                 password: Zeroizing::new(env::var("ARD_PASSWORD").unwrap()),
             }),
         );
-        wait(|| matches!(simulated_mac.status(), Status::Live).then_some(()));
+        assert!(x11.presented(x11_frame.token));
+        let first = wait(|| simulated_mac.take_frame());
+        assert!(simulated_mac.presented(first.token));
         assert_eq!((x11_frame.width, x11_frame.height), (1024, 768));
         assert!(matches!(x11.status(), Status::Live));
 
         x11.disconnect();
         wait(|| matches!(x11.status(), Status::Closed(_)).then_some(()));
-        let update = wait(|| {
-            simulated_mac
-                .take_frame()
-                .filter(|frame| frame.pixels[32 * 4..33 * 4] == [0, 255, 0, 0])
-        });
+        let update = if first.pixels[128..132] == [0, 255, 0, 0] {
+            first
+        } else {
+            wait(|| {
+                simulated_mac
+                    .take_frame()
+                    .filter(|frame| frame.pixels[32 * 4..33 * 4] == [0, 255, 0, 0])
+            })
+        };
         assert_eq!((update.width, update.height), (64, 64));
         assert!(matches!(simulated_mac.status(), Status::Live));
     }

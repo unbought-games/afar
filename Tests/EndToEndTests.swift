@@ -25,7 +25,7 @@ struct EndToEndTests {
                     #expect(method == offered)
                     signedIn = session.confirm(offered, username: username, password: password)
                 case let .frame(image):
-                    #expect(CGSize(width: image.width, height: image.height) == expectedSize)
+                    #expect(CGSize(width: image.image.width, height: image.image.height) == expectedSize)
                     receivedFrame = true
                     session.close()
                 case let .status(code, reason) where code == AFAR_CLOSED:

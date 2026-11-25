@@ -44,7 +44,7 @@ def c_string(data):
     return data.split(b"\0", 1)[0].decode()
 
 
-def serve(connection, username, password, stall=False):
+def serve(connection, username, password, stall=False, recovery=False):
     with connection:
         connection.sendall(b"RFB 003.889\n")
         read(connection, 12)
@@ -75,10 +75,10 @@ def serve(connection, username, password, stall=False):
         name = b"ard-server"
         pixel_format = struct.pack(">BBBBHHHBBB3x", 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
         connection.sendall(struct.pack(">HH", 64, 64) + pixel_format + struct.pack(">I", len(name)) + name)
-        serve_desktop(connection, stall)
+        serve_desktop(connection, stall, recovery)
 
 
-def serve_desktop(connection, stall):
+def serve_desktop(connection, stall, recovery):
     """The watch profile requests BGRX Raw. Render red, then change the right half to green."""
     sent_first = sent_change = False
     wake_requested = wake_replied = False
@@ -114,9 +114,14 @@ def serve_desktop(connection, stall):
             else:
                 continue  # A static desktop leaves the incremental request pending.
             header = struct.pack(">BBHHHHHi", 0, 0, 1, x, 0, width, 64, 0)
-            connection.sendall(header + pixel * (width * 64))
+            row = pixel * width
+            if not incremental and sent_change:
+                row = pixel * 32 + bytes([0, 255, 0, 0]) * 32
+            connection.sendall(header + row * 64)
         elif message == 4:  # KeyEvent
-            read(connection, 7)
+            event = read(connection, 7)
+            if recovery and event[0] and int.from_bytes(event[3:], "big") == 0xff1b:
+                return
         elif message == 5:  # PointerEvent
             read(connection, 5)
         else:
@@ -127,9 +132,9 @@ def serve_desktop(connection, stall):
             return
 
 
-def handle(connection, username, password, stall):
+def handle(connection, username, password, stall, recovery):
     try:
-        serve(connection, username, password, stall)
+        serve(connection, username, password, stall, recovery)
     except (EOFError, OSError):
         pass
 
@@ -140,6 +145,7 @@ def main():
     parser.add_argument("username")
     parser.add_argument("password")
     parser.add_argument("--stall", action="store_true", help="Require a display wake, then stop replying")
+    parser.add_argument("--recovery", action="store_true", help="Drop TCP when the viewer sends Escape")
     parser.add_argument("--bind", default="127.0.0.1")
     args = parser.parse_args()
     listener = socket.socket()
@@ -148,7 +154,7 @@ def main():
     listener.listen()
     while True:
         connection, _ = listener.accept()
-        threading.Thread(target=handle, args=(connection, args.username, args.password, args.stall), daemon=True).start()
+        threading.Thread(target=handle, args=(connection, args.username, args.password, args.stall, args.recovery), daemon=True).start()
 
 
 if __name__ == "__main__":
