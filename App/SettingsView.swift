@@ -1,19 +1,8 @@
 import SwiftUI
 import UIKit
 
-enum BackgroundConnection: Int, CaseIterable {
-    case keep = -1, immediately = 0, oneMinute = 60, fiveMinutes = 300
-    var title: String {
-        switch self {
-        case .keep: "Keep connected"
-        case .immediately: "Disconnect immediately"
-        case .oneMinute: "Disconnect after 1 minute"
-        case .fiveMinutes: "Disconnect after 5 minutes"
-        }
-    }
-}
-
 struct SettingsView: View {
+    @AppStorage("viewOnly") private var viewOnly = false
     @AppStorage("backgroundConnection") private var backgroundConnection = BackgroundConnection.keep
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedName = UIApplication.shared.alternateIconName
@@ -23,6 +12,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section {
+                Toggle("View only", isOn: $viewOnly)
                 Picker("When in background", selection: $backgroundConnection) {
                     ForEach(BackgroundConnection.allCases, id: \.self) { choice in
                         Text(choice.title).tag(choice)

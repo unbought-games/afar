@@ -31,7 +31,11 @@ struct IdentityWarning: View {
                         }
                     }
                     .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                    #if os(macOS)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 16))
+                    #else
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+                    #endif
                     Button(action: cancel) { Text("Cancel Connection").frame(maxWidth: .infinity) }
                         .buttonStyle(.borderedProminent).controlSize(.large)
                     if fingerprint != nil {
@@ -41,8 +45,10 @@ struct IdentityWarning: View {
                 }
                 .padding(24).frame(maxWidth: 520).frame(maxWidth: .infinity)
             }
+            #if os(iOS)
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Verify computer").navigationBarTitleDisplayMode(.inline)
+            #endif
             .alert("Trust the new host key?", isPresented: $reviewingChange) {
                 Button("Cancel", role: .cancel) {}
                 Button("Replace Key", role: .destructive) { replaceKey() }

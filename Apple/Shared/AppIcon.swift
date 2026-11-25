@@ -1,4 +1,6 @@
+#if os(iOS)
 import UIKit
+#endif
 
 enum AppIcon: String, CaseIterable {
     case firstLight = "FirstLight"
@@ -38,6 +40,8 @@ enum AppIcon: String, CaseIterable {
         self = alternateName.flatMap(AppIcon.init(rawValue:)) ?? .firstLight
     }
 
+    #if os(iOS)
     /// The icon the user chose in Settings.
     @MainActor static var current: AppIcon { AppIcon(alternateName: UIApplication.shared.alternateIconName) }
+    #endif
 }

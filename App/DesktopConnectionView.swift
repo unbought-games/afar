@@ -30,7 +30,7 @@ struct DesktopConnectionView: View {
             } else if model.hasFrame {
                 if [AFAR_CHECKING, AFAR_RETRYING, AFAR_VIDEO_PAUSED].contains(model.status) {
                     VStack(spacing: 16) {
-                        ProgressView(progressLabel)
+                        ProgressView(model.progressLabel)
                         Button("Cancel") { model.finish(nil) }
                     }
                     .padding(24)
@@ -45,7 +45,7 @@ struct DesktopConnectionView: View {
                 }
             } else {
                 VStack(spacing: 20) {
-                    ProgressView(progressLabel)
+                    ProgressView(model.progressLabel)
                     Button("Cancel") { model.finish(nil) }
                 }
             }
@@ -57,17 +57,6 @@ struct DesktopConnectionView: View {
     private func observeActivity() {
         model.observeActivity(active: phase == .active && focused, background: phase == .background,
                               seconds: backgroundConnection.rawValue)
-    }
-
-    private var progressLabel: String {
-        switch model.status {
-        case AFAR_CHECKING: "Waiting for the computer…"
-        case AFAR_RETRYING: "Reconnecting…"
-        case AFAR_VIDEO_PAUSED: model.recoveryMessage
-        case AFAR_AUTHENTICATING: "Signing in…"
-        case AFAR_WAITING_FRAME, AFAR_LIVE: "Opening desktop…"
-        default: "Connecting to \(model.endpoint.host)…"
-        }
     }
 
     private func signInView(method: DesktopLoginMethod) -> some View {

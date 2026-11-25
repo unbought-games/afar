@@ -35,45 +35,65 @@ struct SavedComputer: Codable, Equatable, Identifiable {
 @MainActor
 final class ComputerLibrary: ObservableObject {
     @Published private(set) var computers: [SavedComputer]
-    @Published var storageError: String?
+    @Published var storageError: AfarErrorReport?
     private var canReadLibrary = true
     private let defaults: UserDefaults
-    private let libraryKey = "savedComputers.v1"
+    private let libraryKey: String
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, libraryKey: String = "savedComputers.v1") {
+        self.libraryKey = libraryKey
         self.defaults = defaults
         if let data = defaults.data(forKey: libraryKey) {
             do { computers = try JSONDecoder().decode([SavedComputer].self, from: data) }
             catch {
                 computers = []
                 canReadLibrary = false
-                storageError = Conflict.unreadable.errorDescription
+                storageError = AfarErrorReport(message: Conflict.unreadable.localizedDescription, diagnostic: "LIBRARY-DECODE · Decoding savedComputers.v1 failed · \(error)")
                 return
             }
         } else {
             computers = []
+            #if os(macOS)
+            if libraryKey == "savedComputers.v1", let host = defaults.string(forKey: "lastMac"), let endpoint = Endpoint(host) {
+                do {
+                    try persist([SavedComputer(endpoint: endpoint)])
+                    defaults.removeObject(forKey: "lastMac")
+                } catch {
+                    storageError = AfarErrorReport(message: error.localizedDescription, diagnostic: "LIBRARY-IMPORT-MAC · Importing the last Mac address · \(error)")
+                }
+            }
+            #else
             if let host = defaults.string(forKey: "host"), let endpoint = Endpoint(host) {
                 var imported = SavedComputer(endpoint: endpoint, username: defaults.string(forKey: "username") ?? "")
                 imported.importedLastAddress = true
                 do { try persist([imported]) }
                 catch {
-                    storageError = error.localizedDescription
+                    storageError = AfarErrorReport(message: error.localizedDescription, diagnostic: "LIBRARY-IMPORT-IOS · Importing the last computer · \(error)")
                     return
                 }
             }
+            #endif
         }
+        #if os(iOS)
         migratePasswords()
+        #endif
     }
 
+    #if os(iOS)
     func migratePasswords() {
-        guard !defaults.bool(forKey: "removedAutomaticPasswords.v1") else { return }
+        guard canReadLibrary, !defaults.bool(forKey: "removedAutomaticPasswords.v1") else { return }
         do {
             try SavedPassword.removeLegacyPasswords()
             defaults.set(true, forKey: "removedAutomaticPasswords.v1")
             defaults.removeObject(forKey: "host")
             defaults.removeObject(forKey: "username")
-        } catch { storageError = error.localizedDescription }
+            storageError = nil
+        } catch {
+            storageError = AfarErrorReport(message: error.localizedDescription, diagnostic: "LIBRARY-KEYCHAIN-MIGRATION · Removing legacy automatic passwords · \(error)")
+        }
     }
+
+    #endif
 
     func computer(at endpoint: Endpoint) -> SavedComputer? {
         computers.first { $0.endpoint == endpoint }

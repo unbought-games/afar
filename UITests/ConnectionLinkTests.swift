@@ -122,6 +122,15 @@ func dismissFixturePasswordPrompt(in app: XCUIApplication) {
                                        dy: frame.midY - app.frame.minY)).tap()
             // A tap during the sheet animation can leave the dialog on screen.
             if dismiss.waitForNonExistence(timeout: 1) { return }
+            // On a multi-display simulator the password service can live on a
+            // different screen from the coordinate's default event target.
+            if dismiss.exists && dismiss.isHittable {
+                dismiss.tap()
+                if dismiss.waitForNonExistence(timeout: 1) {
+                    if app.state != .runningForeground { app.activate() }
+                    return
+                }
+            }
         }
         RunLoop.current.run(until: Date.now.addingTimeInterval(0.15))
     } while Date.now < deadline

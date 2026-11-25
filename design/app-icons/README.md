@@ -32,4 +32,4 @@ The diff also lists `LaunchBackground.colorset`, which the exporter does not wri
 
 ## Launch animation
 
-The launch screen draws this recipe live in `App/Horizon.metal` instead of showing the exported image, using the palette of the icon chosen in Settings. It leaves out the tile, sky, and ground: the light sits directly on a black or white background, which stands in for the ground. `App/AppIcon.swift` repeats the palette values; `Tests/HorizonPaletteTests.swift` fails if they drift from `horizons.html`. Change the geometry in both the CSS and the shader.
+The launch screen draws this recipe live in `App/Horizon.metal` instead of showing the exported image, using the palette of the icon chosen in Settings. It leaves out the tile, sky, and ground: the light sits directly on a black or white background, which stands in for the ground. `Apple/Shared/AppIcon.swift` repeats the palette values; `Tests/HorizonPaletteTests.swift` fails if they drift from `horizons.html`. Change the geometry in both the CSS and the shader.

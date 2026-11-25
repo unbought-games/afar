@@ -19,7 +19,9 @@ struct ComputerEditor: View {
     @EnvironmentObject private var library: ComputerLibrary
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    #if os(iOS)
     @Environment(\.horizontalSizeClass) private var widthClass
+    #endif
     @State private var name: String
     @State private var host: String
     @State private var username: String
@@ -27,7 +29,7 @@ struct ComputerEditor: View {
     @State private var password = ""
     @FocusState private var editingUsername: Bool
     @State private var forgetting = false
-    @State private var error: String?
+    @State private var error: AfarErrorReport?
 
     init(original: SavedComputer? = nil, destination: Endpoint? = nil, replacingSession: Bool = false,
          connect: @escaping (Endpoint) -> Void) {
@@ -48,11 +50,15 @@ struct ComputerEditor: View {
     private var canSave: Bool { endpoint != nil && (!savesPassword || keepsPassword || !password.isEmpty) }
 
     var body: some View {
+        #if os(macOS)
+        editor.formStyle(.grouped).frame(minWidth: 460, minHeight: link ? 230 : 470)
+        #else
         if #available(iOS 18, *), widthClass == .regular, typeSize.isAccessibilitySize {
             editor.presentationSizing(.page)
         } else {
             editor
         }
+        #endif
     }
 
     private var editor: some View {
@@ -63,15 +69,23 @@ struct ComputerEditor: View {
                 }
                 if !link {
                     Section("Name") {
+                        #if os(macOS)
+                        TextField("Computer name", text: $name, prompt: Text("e.g. Home Mac"))
+                            .labelsHidden().accessibilityIdentifier("Computer name")
+                        #else
                         TextField("Computer name", text: $name, prompt: Text("e.g. Home Mac"), axis: .vertical)
                             .lineLimit(1...4)
                             .accessibilityLabel("Computer name").accessibilityIdentifier("Computer name")
+                        #endif
                     }
                 }
                 Section {
                     TextField("Computer address", text: $host, prompt: Text("Hostname or IP address"))
+                        #if os(iOS)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .keyboardType(.URL).accessibilityLabel("Computer address").accessibilityIdentifier(link ? "review-host" : "host")
+                        .keyboardType(.URL)
+                        #endif
+                        .accessibilityLabel("Computer address").accessibilityIdentifier(link ? "review-host" : "host")
                         .submitLabel(link ? .go : .next)
                         .onSubmit {
                             if link, let endpoint { connect(endpoint) }
@@ -79,7 +93,7 @@ struct ComputerEditor: View {
                         }
                 } header: { Text("Computer address") } footer: {
                     if !host.isEmpty, case let .failure(error) = Endpoint.parse(host) {
-                        Text(error.message).foregroundStyle(.red)
+                        ErrorNotice(report: AfarErrorReport(message: error.message, diagnostic: "COMPUTER-ADDRESS · Validating the computer address · \(error)"))
                     } else if replacingSession { Text("Connecting will end your current session.") }
                     else if original != nil && original?.endpoint != endpoint {
                         Text("Changing the address removes the saved password and trusted host key.")
@@ -90,7 +104,9 @@ struct ComputerEditor: View {
                         TextField("Username", text: $username, prompt: Text("Username (optional)"))
                             .textContentType(.username).focused($editingUsername)
                             .accessibilityLabel("Username, optional").accessibilityIdentifier("Username")
+                            #if os(iOS)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            #endif
                         Toggle("Save password", isOn: $savesPassword)
                         if savesPassword {
                             SecureField("Password", text: $password,
@@ -106,12 +122,14 @@ struct ComputerEditor: View {
                     .onChange(of: account) { resetPasswordForScope() }
                     .onChange(of: savesPassword) { if !savesPassword { password = "" } }
                 }
-                if let error { Section { Text(error).foregroundStyle(.red) } }
+                if let error { Section { ErrorNotice(report: error) } }
                 if link {
+                    #if os(iOS)
                     Section {
                         Button("Connect") { if let endpoint { connect(endpoint) } }
                             .disabled(endpoint == nil).accessibilityIdentifier("review-connect")
                     }
+                    #endif
                 } else if original == nil {
                     Section {
                         Button("Save and Connect") { save(connectAfterSaving: true) }
@@ -124,9 +142,19 @@ struct ComputerEditor: View {
                 }
             }
             .navigationTitle(link ? "Open connection" : (original == nil ? "Add computer" : "Edit computer"))
+            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                #if os(macOS)
+                if link {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Connect") { if let endpoint { connect(endpoint) } }
+                            .disabled(endpoint == nil).accessibilityIdentifier("review-connect")
+                    }
+                }
+                #endif
                 if !link {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save") { save() }.disabled(!canSave)
@@ -137,7 +165,13 @@ struct ComputerEditor: View {
                 Button("Cancel", role: .cancel) {}
                 Button("Forget", role: .destructive) {
                     guard let original else { return }
-                    do { try library.forget(original); dismiss() } catch { self.error = error.localizedDescription }
+                    do {
+                        try library.forget(original)
+                        dismiss()
+                    } catch {
+                        self.error = AfarErrorReport(message: error.localizedDescription,
+                                                     diagnostic: "COMPUTER-FORGET · Removing saved computer · \(error)")
+                    }
                 }
             } message: { Text("Its saved password and trusted host key will be removed from this device.") }
         }
@@ -158,6 +192,6 @@ struct ComputerEditor: View {
             try library.save(computer, replacing: original, password: replacement)
             dismiss()
             if connectAfterSaving { connect(endpoint) }
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = AfarErrorReport(message: error.localizedDescription, diagnostic: "COMPUTER-SAVE · Updating saved computer · \(error)") }
     }
 }

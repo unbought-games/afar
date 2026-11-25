@@ -8,15 +8,24 @@ enum ScrollDirection { case up, down, left, right }
 @MainActor
 @Observable
 final class DesktopSession {
+    static let pointsPerWheelStep: CGFloat = 2
+
     private(set) var pointer = CGPoint.zero
     private(set) var framebufferSize = CGSize.zero
     var heldModifiers: Set<Modifier> = []
+    #if os(iOS)
+    // UIKit samples frames at the display link's cadence.
     @ObservationIgnored private(set) var frame: DesktopFrame?
-    @ObservationIgnored private var connection: RustDesktopConnection?
+    #else
+    private(set) var frame: DesktopFrame?
+    #endif
+    @ObservationIgnored private(set) var connection: RustDesktopConnection?
+    let control: Bool
     private let finish: (AfarErrorReport?) -> Void
 
-    init(connection: RustDesktopConnection, finish: @escaping (AfarErrorReport?) -> Void) {
+    init(connection: RustDesktopConnection, control: Bool, finish: @escaping (AfarErrorReport?) -> Void) {
         self.connection = connection
+        self.control = control
         self.finish = finish
     }
 
@@ -61,7 +70,7 @@ final class DesktopSession {
     func movePointer(to point: CGPoint) {
         let nextX = UInt16(clamping: Int(point.x.rounded()))
         let nextY = UInt16(clamping: Int(point.y.rounded()))
-        if submit({ afar_desktop_move($0, nextX, nextY) }) {
+        if !control || submit({ afar_desktop_move($0, nextX, nextY) }) {
             pointer = point
         }
     }

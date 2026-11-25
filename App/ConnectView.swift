@@ -12,6 +12,7 @@ struct ConnectView: View {
                 VStack(alignment: .leading, spacing: 24) {
                     Text("Computers")
                         .font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    if let error = library.storageError { ErrorNotice(report: error, title: "Computer storage") }
                     if library.computers.isEmpty {
                         VStack(spacing: 16) {
                             HorizonComputer(width: 104)

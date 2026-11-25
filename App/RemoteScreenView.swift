@@ -5,7 +5,7 @@ import Metal
 
 struct RemoteScreen: UIViewRepresentable {
     let session: DesktopSession
-    let showsKeyboard: Bool
+    @Binding var showsKeyboard: Bool
     let toolbarHeight: CGFloat
     let isRendering: Bool
 
@@ -16,10 +16,12 @@ struct RemoteScreen: UIViewRepresentable {
     func updateUIView(_ view: RemoteScreenView, context: Context) {
         view.isRendering = isRendering
         view.toolbarHeight = toolbarHeight
-        if showsKeyboard {
-            view.becomeFirstResponder()
-        } else {
-            view.resignFirstResponder()
+        guard view.isFirstResponder != showsKeyboard else { return }
+        // Keyboard notifications can change layout. Finish this SwiftUI update first.
+        DispatchQueue.main.async { [weak view, visibility = $showsKeyboard] in
+            guard let view, view.window != nil else { return }
+            if visibility.wrappedValue { view.becomeFirstResponder() }
+            else { view.resignFirstResponder() }
         }
     }
 }
@@ -27,7 +29,6 @@ struct RemoteScreen: UIViewRepresentable {
 /// Trackpad-style remote screen: drag moves the pointer, tap clicks, two-finger tap right-clicks,
 /// long-press drags, two-finger drag scrolls, pinch zooms.
 final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
-    private static let scrollStep: CGFloat = 24
     private static let cursorSize: CGFloat = 10
 
     private var displayedToken: UInt64?
@@ -68,6 +69,7 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         #endif
         imageLayer.magnificationFilter = .nearest
         imageLayer.contentsGravity = .resize
+        cursorLayer.isHidden = !session.control
         cursorLayer.backgroundColor = UIColor.white.cgColor
         cursorLayer.borderColor = UIColor.black.cgColor
         cursorLayer.borderWidth = 1.5
@@ -105,6 +107,7 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             addGestureRecognizer(recognizer)
         }
 
+        if !session.control { dragPress.isEnabled = false }
         for recognizer in [movePan, dragPress, click, rightClick, scroll, pinch] {
             addGestureRecognizer(recognizer)
         }
@@ -295,17 +298,17 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     @objc private func handleScroll(_ recognizer: UIPanGestureRecognizer) {
         var remainder = recognizer.translation(in: self)
-        let vertical = Int(remainder.y / Self.scrollStep)
-        let horizontal = Int(remainder.x / Self.scrollStep)
+        let vertical = Int(remainder.y / DesktopSession.pointsPerWheelStep)
+        let horizontal = Int(remainder.x / DesktopSession.pointsPerWheelStep)
 
         // Content follows the fingers, like scrolling on iOS.
         if vertical != 0 {
             session.scroll(vertical > 0 ? .up : .down, steps: abs(vertical))
-            remainder.y -= CGFloat(vertical) * Self.scrollStep
+            remainder.y -= CGFloat(vertical) * DesktopSession.pointsPerWheelStep
         }
         if horizontal != 0 {
             session.scroll(horizontal > 0 ? .left : .right, steps: abs(horizontal))
-            remainder.x -= CGFloat(horizontal) * Self.scrollStep
+            remainder.x -= CGFloat(horizontal) * DesktopSession.pointsPerWheelStep
         }
         recognizer.setTranslation(remainder, in: self)
     }
@@ -324,7 +327,7 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     // MARK: Keyboard
 
-    override var canBecomeFirstResponder: Bool { true }
+    override var canBecomeFirstResponder: Bool { session.control }
 
     var hasText: Bool { true }
     var autocorrectionType: UITextAutocorrectionType = .no

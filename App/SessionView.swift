@@ -13,11 +13,21 @@ struct SessionView: View {
         ZStack(alignment: .bottom) {
             Color.black.ignoresSafeArea()
             VStack(spacing: 0) {
-                RemoteScreen(session: session, showsKeyboard: showsKeyboard, toolbarHeight: barHeight, isRendering: isRendering)
+                RemoteScreen(session: session, showsKeyboard: $showsKeyboard, toolbarHeight: barHeight, isRendering: isRendering)
                 Color.clear.frame(height: barHeight)
             }
             .ignoresSafeArea(.keyboard)
-            let bar = KeyBar(session: session, showsKeyboard: $showsKeyboard)
+            let bar = Group {
+                if session.control {
+                    KeyBar(session: session, showsKeyboard: $showsKeyboard)
+                } else {
+                    HStack {
+                        Label("View only", systemImage: "eye")
+                        Spacer()
+                        Button("Disconnect") { session.disconnect() }.buttonStyle(.bordered)
+                    }.padding(.horizontal).padding(.vertical, 6).background(.bar)
+                }
+            }
             Group {
                 if isRendering { bar } else { bar.hidden() }
             }

@@ -21,6 +21,7 @@ enum { AFAR_CONNECTING, AFAR_CONFIRM_PEER, AFAR_AUTHENTICATING, AFAR_WAITING_FRA
 typedef struct { uint16_t width, height; uint8_t *pixels; size_t length; uint64_t token; } AfarFrame;
 // Connect using the system network route and negotiate an interactive desktop.
 AfarWatch *afar_desktop_connect(const char *host, uint16_t port);
+AfarWatch *afar_desktop_connect_with_control(const char *host, uint16_t port, bool control);
 void afar_desktop_prefer_size(const AfarWatch *, uint16_t width, uint16_t height, uint16_t backing_width, uint16_t backing_height);
 bool afar_desktop_uses_video(const AfarWatch *);
 AfarWatch *afar_watch_start(const char *host, uint16_t port);

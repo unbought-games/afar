@@ -244,6 +244,15 @@ impl ConnectionProfile {
             ),
         };
         socket.set_nodelay(true)?;
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        if allow_extensions {
+            // A sleeping display can stay silent. Detect a dead control socket independently.
+            let keepalive = socket2::TcpKeepalive::new()
+                .with_time(Duration::from_secs(15))
+                .with_interval(Duration::from_secs(5))
+                .with_retries(3);
+            socket2::SockRef::from(&socket).set_tcp_keepalive(&keepalive)?;
+        }
         let (apple, offers) = auth::handshake(&mut socket, allow_extensions).await?;
         if apple && offers.contains(&33) {
             return Ok(Negotiated::Video(ApplePeer::from_offer(socket).await?));

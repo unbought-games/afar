@@ -1,6 +1,6 @@
 # Text typing as a library operation
 
-The November 22, 2026 library design calls for a shared typing engine. It covers clipboard text (idea #7), saved passwords (#13), international text (#16), and committed dictation (#17). The current Swift app uses an ASCII-oriented keyboard and passes Unicode scalars to the Rust keysym mapper. [Keys.swift](../../App/Keys.swift), [current app baseline](README.md#current-app-baseline)
+The November 22, 2026 library design calls for a shared typing engine. It covers clipboard text (idea #7), saved passwords (#13), international text (#16), and committed dictation (#17). The current Swift app uses an ASCII-oriented keyboard and passes Unicode scalars to the Rust keysym mapper. [Keys.swift](../../Apple/Shared/Keys.swift), [current app baseline](README.md#current-app-baseline)
 
 ## Contract and ownership
 

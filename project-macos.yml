@@ -9,7 +9,7 @@ targets:
     platform: macOS
     productName: Afar
     templates: [AfarRust]
-    sources: [Mac, Apple/Shared]
+    sources: [Mac, Apple/Shared, App/Assets.xcassets]
     settings:
       base:
         PRODUCT_NAME: Afar

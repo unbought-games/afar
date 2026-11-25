@@ -12,7 +12,8 @@ use the [Afar Rust library](rust/afar/src/lib.rs) for screen sharing and input.
 
 Drag one finger to move the pointer, tap to click, and tap the keyboard button
 to type. Open the ellipsis menu to disconnect. Opening a connection link during
-a session lets you review the new address before switching computers.
+a session lets you review the new address before switching computers. Turn on
+**View only** in Settings to connect without sending input.
 
 Afar uses your device’s network connection. Standard VNC screen and input
 traffic requires a trusted network or an encrypted tunnel for privacy.
@@ -21,23 +22,29 @@ and requests a protected virtual display. The physical display can go dark.
 
 ## Use Afar on macOS
 
-Enable Screen Sharing on the remote Mac and connect both Macs to Tailscale.
-Enter the remote Mac’s MagicDNS name or tailnet IP, choose **Control** or
-**View only**, and click **Connect**. Compare the displayed peer address with
-the remote Mac’s address in Tailscale before entering its account credentials.
-Afar remembers the last address and asks for the password at each login.
+Click **Add Computer** to save a name, address, and optional login. **Save and Connect**
+opens the desktop immediately. Click a saved computer to reconnect or its pencil to
+edit or forget it. Afar imports the last address from earlier Mac versions.
+Opening a `vnc://` link lets you review the destination before connecting.
 
-In Control mode, click inside the desktop to focus it. Use the mouse, trackpad
-and keyboard directly. Command-W closes the local window and Command-Q quits
-Afar. Closing the window or choosing **Disconnect** ends the session.
+Check the peer address and verify a new Mac host key with its owner. **Save password**
+stores the login in your Mac’s Keychain. Afar can then sign in automatically when the
+key matches. For standard VNC, confirm the address and sign in on each visit.
+
+Select **View only** before connecting for a read-only session. In Control mode,
+click inside the desktop and use the mouse, trackpad and keyboard directly.
+The **Hotkeys** menu sends shortcuts to the remote desktop, including Command-W
+and Command-Q. Pressing those shortcuts on your keyboard closes the local window
+or quits Afar. Closing the window or choosing **Disconnect** ends the session.
+In Settings you can choose how long to keep a background connection.
 
 ## Apple High Performance
 
-iOS negotiates Apple video during connection. On macOS, select **High
-Performance virtual display** before connecting. The iPhone and iPad request one
-SDR virtual display sized for the desktop area of the current window, with up to
-2× backing scale and a 3840 × 2160 pixel budget. The Mac client requests
-1280 × 720. The host chooses the actual mode. The viewer fits the current frame
+Both apps negotiate Apple video automatically and request one SDR virtual display
+sized for the desktop area of the current window. Afar requests up to 2× backing
+scale, with at most 2880 pixels on the longest side and 8,294,400 pixels total.
+For example, a 16:9 window can request up to 2880 × 1620. If window geometry
+is unavailable at sign-in, Afar starts at 1280 × 720. The host chooses the actual mode. The viewer fits the current frame
 immediately and keeps the same session while negotiating supported live changes.
 
 Afar owns RSA-SRP, protected control, virtual-display requests, SRTP and HEVC
@@ -153,10 +160,11 @@ The test checks matching, changed and missing keys and attaches four screenshots
 
 ### macOS UI tests
 
-A Debug build can also connect to the local test desktop at `127.0.0.1:5901`.
-Release builds require the confirmed tailnet route. Run the Mac UI suite against
+The Mac app can connect to the local test desktop at `127.0.0.1:5901`. Run the Mac UI suite against
 the fixture to exercise login, rendering, typing, dragging, right-clicking,
-scrolling and disconnect.
+scrolling and disconnect. To include the host-key and background-resume test,
+start a fresh `e2e/apple_media_fixture.py --saved-computers-test --port 15944`
+and set `TEST_RUNNER_AFAR_SAVED_MEDIA_PORT=15944` when running the suite.
 
 ```sh
 docker compose -f e2e/compose.yml up -d --build --wait

@@ -2,9 +2,7 @@ import AfarCore
 import CoreGraphics
 import Foundation
 import os
-#if os(iOS)
 import Network
-#endif
 
 struct DesktopFrame: Sendable {
     let image: CGImage
@@ -34,11 +32,10 @@ final class RustDesktopConnection: Identifiable {
     }
 
     private var decoder: DesktopVideoWorker?
-    #if os(iOS)
     private let monitor = NWPathMonitor()
     private var lastPath: NWPath?
-    init?(endpoint: Endpoint) {
-        guard let pointer = afar_desktop_connect(endpoint.host, endpoint.port) else { return nil }
+    init?(endpoint: Endpoint, control: Bool = true) {
+        guard let pointer = afar_desktop_connect_with_control(endpoint.host, endpoint.port, control) else { return nil }
         handle = Handle(pointer)
         monitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor in
@@ -67,20 +64,8 @@ final class RustDesktopConnection: Identifiable {
     func observeActivity(_ active: Bool) {
         if let handle { afar_desktop_activity(handle.pointer, active) }
     }
-    #else
-    init?(endpoint: Endpoint, control: Bool, highPerformance: Bool = false) {
-        let session = highPerformance
-            ? afar_desktop_start_high_performance(endpoint.host, endpoint.port, control)
-            : afar_desktop_start_with_auth(endpoint.host, endpoint.port, control, Int32(AFAR_AUTH_PREFER_APPLE_ALLOW_VNC_PASSWORD))
-        guard let pointer = session else { return nil }
-        handle = Handle(pointer)
-    }
-    #endif
-
     func close() {
-        #if os(iOS)
         monitor.cancel()
-        #endif
         handle = nil
     }
 

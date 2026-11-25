@@ -322,6 +322,30 @@ final class DesktopConnectionTests: XCTestCase {
         XCTAssertTrue(app.buttons["Add Computer"].waitForExistence(timeout: 5))
     }
 
+    func testViewOnlyDesktop() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["VNC_E2E_PORT"], let password = env["VNC_E2E_PASSWORD"] else {
+            throw XCTSkip("Requires the local VNC desktop.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments += ["-viewOnly", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://localhost:\(port)")))
+        let connect = app.buttons["review-connect"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 10))
+        connect.tap()
+        let field = app.secureTextFields["Password"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText(password)
+        app.buttons["Sign In"].tap()
+        XCTAssertTrue(app.staticTexts["View only"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["Show Keyboard"].exists)
+        dismissFixturePasswordPrompt(in: app)
+        app.buttons["Disconnect"].tap()
+        XCTAssertTrue(app.buttons["Add Computer"].waitForExistence(timeout: 8))
+    }
+
     func testControlLocalDesktop() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let port = env["VNC_E2E_PORT"] else { throw XCTSkip("Requires the local X11 desktop.") }

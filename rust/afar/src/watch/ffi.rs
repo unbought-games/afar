@@ -12,6 +12,19 @@ unsafe extern "C" fn afar_desktop_connect(host: *const c_char, port: u16) -> *mu
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn afar_desktop_connect_with_control(
+    host: *const c_char,
+    port: u16,
+    control: bool,
+) -> *mut WatchSession {
+    unsafe {
+        start(host, port, |endpoint| {
+            WatchSession::start_mode(endpoint, control, ConnectionProfile::Automatic)
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn afar_desktop_prefer_size(handle: &WatchSession, w: u16, h: u16, bw: u16, bh: u16) {
     if bw <= 2880
         && bh <= 2880

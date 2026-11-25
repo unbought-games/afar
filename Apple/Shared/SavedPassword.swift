@@ -4,6 +4,8 @@ import Security
 /// Passwords belong to a canonical endpoint and its case-sensitive login.
 enum SavedPassword {
     struct Failure: LocalizedError {
+        let operation: String
+        let status: OSStatus
         var errorDescription: String? { "Afar couldn’t update Keychain. Unlock this device and try again." }
     }
 
@@ -24,9 +26,9 @@ enum SavedPassword {
         ]
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
-            guard SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil) == errSecSuccess
-            else { throw Failure() }
-        } else if status != errSecSuccess { throw Failure() }
+            let added = SecItemAdd(query.merging(attributes) { _, new in new } as CFDictionary, nil)
+            guard added == errSecSuccess else { throw Failure(operation: "SecItemAdd", status: added) }
+        } else if status != errSecSuccess { throw Failure(operation: "SecItemUpdate", status: status) }
     }
 
     static func remove(for endpoint: Endpoint, username: String) throws {
@@ -35,18 +37,31 @@ enum SavedPassword {
 
     // Earlier releases used this app's Internet Password class exclusively for
     // automatic VNC saves. Those items can span more hosts than the last address.
+    #if os(iOS)
     static func removeLegacyPasswords() throws {
         try delete([kSecClass: kSecClassInternetPassword])
     }
 
+    #endif
+
     private static func delete(_ query: [CFString: Any]) throws {
         let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure() }
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure(operation: "SecItemDelete", status: status) }
     }
 
     private static func item(_ endpoint: Endpoint, _ username: String) -> [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword,
-         kSecAttrService: "com.ethanmick.vnc.login/" + endpoint.address,
+        #if os(macOS)
+        var service = "com.ethanmick.afar.mac.login/"
+        #if DEBUG
+        if let id = ProcessInfo.processInfo.environment["AFAR_TEST_LIBRARY"], UUID(uuidString: id) != nil {
+            service += id + "/"
+        }
+        #endif
+        #else
+        let service = "com.ethanmick.vnc.login/"
+        #endif
+        return [kSecClass: kSecClassGenericPassword,
+         kSecAttrService: service + endpoint.address,
          kSecAttrAccount: username]
     }
 }

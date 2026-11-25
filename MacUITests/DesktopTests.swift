@@ -2,88 +2,210 @@ import XCTest
 
 @MainActor
 final class DesktopTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = false
+    }
+
+    private func fixtureApp() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchEnvironment["AFAR_TEST_LIBRARY"] = UUID().uuidString
+        return app
+    }
+
+    // XCTest crops element screenshots against the primary display on macOS.
+    private func positionForPixelChecks(_ app: XCUIApplication) {
+        let window = app.windows.firstMatch
+        let primary = CGDisplayBounds(CGMainDisplayID())
+        guard !primary.contains(window.frame) else { return }
+        let title = window.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0))
+            .withOffset(CGVector(dx: 0, dy: 17))
+        let target = title.withOffset(CGVector(dx: primary.midX - title.screenPoint.x,
+                                               dy: primary.minY + 100 - title.screenPoint.y))
+        title.click(forDuration: 0.3, thenDragTo: target)
+        XCTAssertTrue(primary.contains(window.frame), "Expected the fixture window on the primary display")
+    }
+
+    private func openLink(_ address: String, in app: XCUIApplication) async throws {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.ethanmick.afar.mac").first(where: \.isActive)
+        let bundle = try XCTUnwrap(running?.bundleURL)
+        let url = try XCTUnwrap(URL(string: "vnc://" + address))
+        _ = try await NSWorkspace.shared.open([url], withApplicationAt: bundle, configuration: .init())
+        XCTAssertTrue(app.buttons["review-connect"].waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["review-connect"].click()
+    }
+
     func testHighPerformanceVideo() async throws {
         guard let port = ProcessInfo.processInfo.environment["AFAR_MEDIA_FIXTURE_PORT"] else {
             throw XCTSkip("Requires the synthetic HEVC server.")
         }
-        let app = XCUIApplication()
+        let app = fixtureApp()
         app.launch()
-        app.checkBoxes["High Performance virtual display"].click()
-        enterAddress("127.0.0.1:\(port)", in: app)
-        let user = app.textFields["Mac username"]
+        positionForPixelChecks(app)
+        try await openLink("127.0.0.1:\(port)", in: app)
+        let user = app.textFields["Username"]
         XCTAssertTrue(user.waitForExistence(timeout: 12))
         user.click()
         user.typeText("afar")
-        let password = app.secureTextFields["Mac password"]
+        let password = app.secureTextFields["Password"]
+        password.click()
+        password.typeText("fixture-only")
+        app.checkBoxes["Save password"].click()
+        app.buttons["Sign In"].click()
+        let screen = app.images["Remote desktop"]
+        XCTAssertTrue(screen.waitForExistence(timeout: 18), app.debugDescription)
+        // Resize the virtual display on the existing session, then exercise input.
+        let window = app.windows.firstMatch
+        let initialSize = try XCTUnwrap(screen.value as? String)
+        let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).withOffset(CGVector(dx: -2, dy: -2))
+        corner.click(forDuration: 0.3, thenDragTo: corner.withOffset(window.frame.width < 750 ? CGVector(dx: 140, dy: 110) : CGVector(dx: -140, dy: -110)))
+        let resized = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@ AND value != nil", initialSize), object: screen)
+        await fulfillment(of: [resized], timeout: 15)
+        screen.click()
+        // The HEVC color conversion and the display profile both affect the decoded green.
+        try await waitForColor(0x22bb55, on: screen, tolerance: 40)
+        let proof = XCTAttachment(screenshot: window.screenshot())
+        proof.name = "Resized Mac desktop"
+        proof.lifetime = .keepAlways
+        add(proof)
+        app.buttons["Disconnect"].click()
+        app.terminate()
+        app.launch()
+        try await openLink("127.0.0.1:\(port)", in: app)
+        XCTAssertTrue(screen.waitForExistence(timeout: 18), "Matching host key and saved password should open the desktop")
+        app.buttons["Disconnect"].click()
+        try forget(address: "127.0.0.1:\(port)", in: app)
+    }
+
+    func testSavedComputerIdentityAndResume() async throws {
+        guard let port = ProcessInfo.processInfo.environment["AFAR_SAVED_MEDIA_PORT"] else {
+            throw XCTSkip("Requires a fresh saved-computers fixture.")
+        }
+        let address = "127.0.0.1:" + port
+        let app = fixtureApp()
+        app.launch()
+        try await openLink(address, in: app)
+        let username = app.textFields["Username"]
+        XCTAssertTrue(username.waitForExistence(timeout: 10))
+        username.click()
+        username.typeText("afar")
+        let password = app.secureTextFields["Password"]
+        password.click()
+        password.typeText("fixture-only")
+        app.checkBoxes["Save password"].click()
+        app.buttons["Sign In"].click()
+        let desktop = app.images["Remote desktop"]
+        XCTAssertTrue(desktop.waitForExistence(timeout: 15))
+        // The peer counts connections, so an extra login here breaks the key rotation sequence.
+        app.menuBars.menuBarItems["Afar"].click()
+        app.menuItems["Hide Afar"].click()
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8))
+        app.activate()
+        XCTAssertTrue(desktop.waitForExistence(timeout: 15))
+        app.buttons["Disconnect"].click()
+
+        let saved = app.buttons["Connect to 127.0.0.1"]
+        saved.click()
+        XCTAssertTrue(desktop.waitForExistence(timeout: 15))
+        app.buttons["Disconnect"].click()
+        try await openLink(address, in: app)
+        XCTAssertTrue(app.staticTexts["Host key changed"].waitForExistence(timeout: 8))
+        XCTAssertFalse(password.exists)
+        app.buttons["Cancel Connection"].click()
+        saved.click()
+        XCTAssertTrue(desktop.waitForExistence(timeout: 15))
+        app.buttons["Disconnect"].click()
+
+        saved.click()
+        app.buttons["Replace Trusted Key…"].click()
+        app.buttons["Replace Key"].click()
+        XCTAssertTrue(password.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.buttons["Sign In"].isEnabled)
         password.click()
         password.typeText("fixture-only")
         app.buttons["Sign In"].click()
-        let screen = app.images["Remote desktop"]
-        XCTAssertTrue(screen.waitForExistence(timeout: 15), app.debugDescription)
-        screen.click()
-        try await waitForColor(0x22bb55, on: screen)
-        let proof = XCTAttachment(screenshot: screen.screenshot())
-        proof.name = "Mac High Performance desktop"
-        proof.lifetime = .keepAlways
-        add(proof)
+        XCTAssertTrue(desktop.waitForExistence(timeout: 15))
+        app.buttons["Disconnect"].click()
+
+        saved.click()
+        XCTAssertTrue(app.staticTexts["Identity unavailable"].waitForExistence(timeout: 8))
+        XCTAssertFalse(password.exists)
+        XCTAssertFalse(app.buttons["Replace Trusted Key…"].exists)
+        app.buttons["Cancel Connection"].click()
+        try forget(address: address, in: app)
     }
 
-    func testCorrectPasswordAfterRejection() throws {
+    func testCorrectPasswordAfterRejection() async throws {
         guard let port = ProcessInfo.processInfo.environment["AFAR_MEDIA_FIXTURE_PORT"] else {
             throw XCTSkip("Requires the synthetic HEVC server.")
         }
-        let app = XCUIApplication()
+        let app = fixtureApp()
         app.launch()
-        app.checkBoxes["High Performance virtual display"].click()
-        enterAddress("127.0.0.1:\(port)", in: app)
-        let user = app.textFields["Mac username"]
+        try await openLink("localhost:\(port)", in: app)
+        let user = app.textFields["Username"]
         XCTAssertTrue(user.waitForExistence(timeout: 12))
         user.click()
         user.typeText("afar")
-        let password = app.secureTextFields["Mac password"]
+        let password = app.secureTextFields["Password"]
         password.click()
         password.typeText("wrong-fixture-password")
         app.buttons["Sign In"].click()
         XCTAssertTrue(app.staticTexts["Sign-in failed"].waitForExistence(timeout: 12))
         XCTAssertEqual(user.value as? String, "afar")
-        XCTAssertFalse(app.textFields["Desktop address"].exists)
+        XCTAssertTrue(app.buttons["error-details"].exists)
         password.click()
         password.typeText("fixture-only")
         app.buttons["Sign In"].click()
-        XCTAssertTrue(app.images["Remote desktop"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.images["Remote desktop"].waitForExistence(timeout: 18))
+        app.buttons["Disconnect"].click()
+        try forget(address: "localhost:\(port)", in: app)
     }
 
-    func testInvalidAddress() {
-        let app = XCUIApplication()
+    func testComputerEditor() throws {
+        let app = fixtureApp()
+        let name = "Office " + UUID().uuidString.prefix(6)
         app.launch()
-        enterAddress("vnc://user@host", in: app)
+        app.buttons["Add Computer"].click()
+        let host = app.textFields["host"]
+        host.click()
+        host.typeText("vnc://user@host")
         XCTAssertTrue(app.staticTexts["Enter credentials in Afar’s login fields."].exists)
+        XCTAssertFalse(app.buttons["Save"].isEnabled)
+        host.typeKey("a", modifierFlags: .command)
+        host.typeText(name.replacingOccurrences(of: " ", with: "-") + ".invalid")
+        let field = app.textFields["Computer name"]
+        field.click()
+        field.typeText(name)
+        XCTAssertTrue(app.buttons["Save"].isEnabled)
+        app.buttons["Save"].click()
+        XCTAssertTrue(app.buttons["Connect to " + name].waitForExistence(timeout: 5), app.debugDescription)
+        app.terminate()
+        app.launch()
+        app.buttons["Edit " + name].click()
+        app.buttons["Forget Computer"].click()
+        app.buttons["Forget"].click()
+        XCTAssertFalse(app.buttons["Edit " + name].exists)
     }
 
-    // Loopback fixtures bypass tunnel binding. Exercise the sandboxed app
-    // against a selected tailnet peer up to the credential prompt.
-    func testTailnetPeerConfirmation() throws {
+    func testTailnetPeerConfirmation() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let address = env["AFAR_WATCH_HOST"], let peer = env["AFAR_WATCH_PEER"] else {
             throw XCTSkip("Requires a selected tailnet Mac and its expected peer address.")
         }
-        let app = XCUIApplication()
+        let app = fixtureApp()
         app.launch()
-        enterAddress(address, in: app)
-        XCTAssertTrue(app.staticTexts["Confirm Mac"].waitForExistence(timeout: 35))
+        try await openLink(address, in: app)
+        XCTAssertTrue(app.textFields["Username"].waitForExistence(timeout: 35))
         XCTAssertTrue(app.staticTexts[peer].exists)
         app.buttons["Cancel"].click()
     }
 
-    // Uses the same disposable password-only X11 terminal as the iOS suite.
     func testControlLocalDesktop() async throws {
         let fixture = try localDesktop()
-        let app = XCUIApplication()
+        let app = fixtureApp()
         app.launch()
-        enterAddress(fixture.address, in: app)
-        XCTAssertTrue(app.staticTexts["Confirm VNC desktop"].waitForExistence(timeout: 10))
-        app.buttons["Cancel"].click()
-        app.buttons["Connect"].click()
+        positionForPixelChecks(app)
+        try await openLink(fixture.address, in: app)
         signIn(to: app, password: fixture.password)
         let desktop = app.images["Remote desktop"]
         XCTAssertTrue(desktop.waitForExistence(timeout: 15))
@@ -101,20 +223,31 @@ final class DesktopTests: XCTestCase {
         try await waitForColor(0x22bb55, on: desktop)
         app.typeKey(.escape, modifierFlags: [])
         app.buttons["Disconnect"].click()
-        XCTAssertTrue(app.textFields["Desktop address"].waitForExistence(timeout: 5))
+        try forget(address: fixture.address, in: app)
     }
 
-    func testViewOnlyWindow() throws {
+    func testViewOnlyWindow() async throws {
         let fixture = try localDesktop()
-        let app = XCUIApplication()
+        let app = fixtureApp()
         app.launch()
-        app.radioButtons["View only"].click()
-        enterAddress(fixture.address, in: app)
+        app.descendants(matching: .any)["View only"].firstMatch.click()
+        try await openLink(fixture.address, in: app)
         signIn(to: app, password: fixture.password)
         XCTAssertTrue(app.images["Remote desktop"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.staticTexts["View only"].exists)
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(app.windows.firstMatch.waitForNonExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        try forget(address: fixture.address, in: app)
+    }
+
+    private func forget(address: String, in app: XCUIApplication) throws {
+        // The port distinguishes disposable fixtures from other saved loopback computers.
+        let edit = app.buttons["edit-" + address]
+        edit.click()
+        app.buttons["Forget Computer"].click()
+        app.buttons["Forget"].click()
     }
 
     private func localDesktop() throws -> (address: String, password: String) {
@@ -127,23 +260,15 @@ final class DesktopTests: XCTestCase {
     }
 
     private func signIn(to app: XCUIApplication, password: String) {
-        let secret = app.secureTextFields["VNC password"]
+        let secret = app.secureTextFields["Password"]
         XCTAssertTrue(secret.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.textFields["Mac username"].exists)
+        XCTAssertFalse(app.textFields["Username"].exists)
         secret.click()
         secret.typeText(password)
         app.buttons["Sign In"].click()
     }
 
-    private func enterAddress(_ address: String, in app: XCUIApplication) {
-        let field = app.textFields["Desktop address"]
-        field.click()
-        field.typeKey("a", modifierFlags: .command)
-        field.typeText(address)
-        app.buttons["Connect"].click()
-    }
-
-    private func waitForColor(_ rgb: Int, on surface: XCUIElement) async throws {
+    private func waitForColor(_ rgb: Int, on surface: XCUIElement, tolerance: Int = 25) async throws {
         // The fixture fills the background with a distinct color at each step.
         // Sample inside the desktop, away from its center controls and letterboxing.
         let deadline = ContinuousClock.now + .seconds(8)
@@ -152,7 +277,7 @@ final class DesktopTests: XCTestCase {
                let color = bitmap.colorAt(x: bitmap.pixelsWide / 3, y: bitmap.pixelsHigh / 3)?.usingColorSpace(.sRGB) {
                 let channels = [color.redComponent, color.greenComponent, color.blueComponent]
                 let expected = [rgb >> 16, (rgb >> 8) & 255, rgb & 255]
-                if zip(channels, expected).allSatisfy({ abs(Int($0.0 * 255) - $0.1) < 25 }) { return }
+                if zip(channels, expected).allSatisfy({ abs(Int($0.0 * 255) - $0.1) < tolerance }) { return }
             }
             try await Task.sleep(for: .milliseconds(200))
         } while ContinuousClock.now < deadline

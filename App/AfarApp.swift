@@ -15,6 +15,7 @@ struct AfarApp: App {
 private struct RootView: View {
     @EnvironmentObject private var library: ComputerLibrary
     @Environment(\.scenePhase) private var phase
+    @AppStorage("viewOnly") private var viewOnly = false
     @State private var window = DesktopWindow()
     @State private var launching: Bool
     @State private var sheet: ComputerSheet?
@@ -76,45 +77,17 @@ private struct RootView: View {
                 .id(route.id)
             case .review(_, .failure(let error)):
                 VStack(spacing: 16) {
-                    Text("Invalid Connection Link").font(.headline)
-                    Text(error.message)
+                    ErrorNotice(report: AfarErrorReport(message: error.message, diagnostic: "IOS-LINK · Reviewing a VNC link · \(error)"), title: "Invalid Connection Link")
                     Button("Done") { sheet = nil }
                 }
                 .padding().presentationDetents([.medium])
             }
         }
         .onChange(of: phase) { if phase == .active { library.migratePasswords() } }
-        .alert("Computer storage", isPresented: Binding(get: { library.storageError != nil },
-                                                        set: { if !$0 { library.storageError = nil } })) {
-            Button("OK") { library.storageError = nil }
-        } message: { Text(library.storageError ?? "") }
+
     }
 
     private func connect(_ endpoint: Endpoint) {
-        window.connect(to: endpoint, library: library)
-    }
-}
-
-@MainActor @Observable
-private final class DesktopWindow {
-    var session: DesktopConnectionModel?
-    var connectionError: (endpoint: Endpoint, report: AfarErrorReport)?
-
-    private var retryManually: Endpoint?
-
-    func connect(to endpoint: Endpoint, library: ComputerLibrary) {
-        session?.close()
-        connectionError = nil
-        let id = UUID()
-        let attempt = DesktopConnectionModel(id: id, endpoint: endpoint, library: library,
-                                             automaticLogin: retryManually != endpoint) { [weak self] reason in
-            guard let self, session?.id == id else { return }
-            session?.close()
-            session = nil
-            retryManually = reason == nil ? nil : endpoint
-            connectionError = reason.map { (endpoint, $0) }
-        }
-        session = attempt
-        attempt.start()
+        window.connect(to: endpoint, library: library, control: !viewOnly)
     }
 }

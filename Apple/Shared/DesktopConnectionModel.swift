@@ -7,6 +7,7 @@ final class DesktopConnectionModel: Identifiable {
     let endpoint: Endpoint
     let finish: (AfarErrorReport?) -> Void
     private let library: ComputerLibrary
+    let control: Bool
     private var automaticLogin: Bool
     private(set) var saved: SavedComputer?
     var username: String
@@ -27,16 +28,28 @@ final class DesktopConnectionModel: Identifiable {
     @ObservationIgnored private var observation: Task<Void, Never>?
     var account: String { username.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    init(id: UUID, endpoint: Endpoint, library: ComputerLibrary, automaticLogin: Bool,
+    init(id: UUID, endpoint: Endpoint, library: ComputerLibrary, automaticLogin: Bool, control: Bool = true,
          finish: @escaping (AfarErrorReport?) -> Void) {
         self.id = id
         self.endpoint = endpoint
+        self.control = control
         self.library = library
         self.automaticLogin = automaticLogin
         let computer = library.computer(at: endpoint)
         saved = computer
         username = computer?.username ?? ""
         self.finish = finish
+    }
+
+    var progressLabel: String {
+        switch status {
+        case AFAR_CHECKING: "Waiting for the computer…"
+        case AFAR_RETRYING: "Reconnecting…"
+        case AFAR_VIDEO_PAUSED: recoveryMessage
+        case AFAR_AUTHENTICATING: "Signing in…"
+        case AFAR_WAITING_FRAME, AFAR_LIVE: "Opening desktop…"
+        default: "Connecting to \(endpoint.host)…"
+        }
     }
 
     var needsFirstTrust: Bool { fingerprint != nil && saved?.hostKey == nil }
@@ -51,7 +64,7 @@ final class DesktopConnectionModel: Identifiable {
             signInError = nil
             password = ""
             savesPassword = false
-        } catch { finish(AfarErrorReport(message: error.localizedDescription, diagnostic: "MAC-TRUST-REPLACE · Replacing the saved host key")) }
+        } catch { finish(AfarErrorReport(message: error.localizedDescription, diagnostic: "MAC-TRUST-REPLACE · Replacing the saved host key · \(error)")) }
     }
 
     func selectAccount(_ method: DesktopLoginMethod) {
@@ -68,7 +81,7 @@ final class DesktopConnectionModel: Identifiable {
             do {
                 try library.save(next, replacing: saved)
                 saved = next
-            } catch { finish(AfarErrorReport(message: error.localizedDescription, diagnostic: "MAC-PASSWORD-PREFERENCE · Removing a saved password")); return }
+            } catch { finish(AfarErrorReport(message: error.localizedDescription, diagnostic: "MAC-PASSWORD-PREFERENCE · Removing a saved password · \(error)")); return }
         }
         savesPassword = enabled
     }
@@ -90,7 +103,7 @@ final class DesktopConnectionModel: Identifiable {
                 try library.check(saved, for: computer)
             }
         } catch {
-            finish(AfarErrorReport(message: error.localizedDescription, diagnostic: "MAC-SIGNIN-SAVE · Applying trust and password choices before sign-in"))
+            finish(AfarErrorReport(message: error.localizedDescription, diagnostic: "MAC-SIGNIN-SAVE · Applying trust and password choices before sign-in · \(error)"))
             return
         }
         if connection.confirm(method, username: account, password: password) {
@@ -105,12 +118,12 @@ final class DesktopConnectionModel: Identifiable {
 
     func start() {
         guard connection == nil else { return }
-        guard let session = RustDesktopConnection(endpoint: endpoint) else {
+        guard let session = RustDesktopConnection(endpoint: endpoint, control: control) else {
             finish(AfarErrorReport(message: "Couldn’t start screen sharing. Try connecting again.", diagnostic: "DESKTOP-START · The Rust session could not be created."))
             return
         }
         connection = session
-        desktop = DesktopSession(connection: session, finish: finish)
+        desktop = DesktopSession(connection: session, control: control, finish: finish)
         observation = Task { [weak self] in
             await session.observe { [weak self] update in
                 guard self?.connection === session else { return }
@@ -206,7 +219,7 @@ final class DesktopConnectionModel: Identifiable {
                     saved = next
                 } catch {
                     password = ""
-                    finish(AfarErrorReport(message: error.localizedDescription, diagnostic: "MAC-DESKTOP-SAVE · Saving the computer after its first frame"))
+                    finish(AfarErrorReport(message: error.localizedDescription, diagnostic: "MAC-DESKTOP-SAVE · Saving the computer after its first frame · \(error)"))
                     return
                 }
                 submittedComputer = nil

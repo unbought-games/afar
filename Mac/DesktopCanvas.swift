@@ -32,6 +32,7 @@ final class DesktopView: NSView {
 
     private var token: UInt64 = 0
     private var image: CGImage?
+    private var accessibleSize = CGSize.zero
     private var keys: [UInt16: UInt32] = [:]
     private var modifiers: NSEvent.ModifierFlags = []
     private var heldButtons: Set<UInt8> = []
@@ -45,17 +46,33 @@ final class DesktopView: NSView {
         let frame = next.image
         token = next.token
         guard image !== frame else { return }
-        if let image, image.width != frame.width || image.height != frame.height { releaseInput() }
+        if let image, image.width != frame.width || image.height != frame.height {
+            releaseInput()
+            zoom = 1
+        }
         image = frame
         needsDisplay = true
     }
 
+    private var zoom: CGFloat = 1
+    private var focus = CGPoint.zero
+
     private var desktopRect: CGRect {
         guard let image else { return .zero }
-        let ratio = min(bounds.width / CGFloat(image.width), bounds.height / CGFloat(image.height))
-        let size = CGSize(width: CGFloat(image.width) * ratio, height: CGFloat(image.height) * ratio)
-        return CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
-                      width: size.width, height: size.height)
+        return Viewport(content: CGSize(width: image.width, height: image.height), bounds: bounds.size,
+                        zoom: zoom, pointer: focus).contentFrame
+    }
+
+    override func magnify(with event: NSEvent) {
+        let rect = desktopRect
+        guard let image, rect.width > 0, rect.height > 0 else { return }
+        if event.phase == .began {
+            let point = convert(event.locationInWindow, from: nil)
+            focus = CGPoint(x: (point.x - rect.minX) * CGFloat(image.width) / rect.width,
+                            y: (point.y - rect.minY) * CGFloat(image.height) / rect.height)
+        }
+        zoom = Viewport.clampedZoom(zoom * (1 + event.magnification))
+        needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -64,7 +81,11 @@ final class DesktopView: NSView {
         guard let image else { return }
         NSImage(cgImage: image, size: .zero).draw(in: desktopRect, from: .zero, operation: .copy,
                                                   fraction: 1, respectFlipped: true, hints: nil)
-        if window?.isVisible == true { connection?.presented(token) }
+        let size = CGSize(width: image.width, height: image.height)
+        if window?.isVisible == true, connection?.presented(token) == true, size != accessibleSize {
+            accessibleSize = size
+            setAccessibilityValue("\(image.width) × \(image.height)")
+        }
     }
 
     override func updateTrackingAreas() {
@@ -156,7 +177,7 @@ final class DesktopView: NSView {
     override func scrollWheel(with event: NSEvent) {
         guard let (x, y) = position(event) else { return }
         if event.phase == .began { wheelRemainder = .zero }
-        let divisor: CGFloat = event.hasPreciseScrollingDeltas ? 12 : 1
+        let divisor: CGFloat = event.hasPreciseScrollingDeltas ? DesktopSession.pointsPerWheelStep : 1
         wheelRemainder.x += event.scrollingDeltaX / divisor
         wheelRemainder.y += event.scrollingDeltaY / divisor
         func scroll(_ delta: CGFloat, positive: Int, negative: Int) -> CGFloat {
