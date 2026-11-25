@@ -13,7 +13,7 @@ enum EndpointError: Error {
     }
 }
 
-struct Endpoint: Equatable, Sendable {
+struct Endpoint: Codable, Equatable, Sendable {
     let host: String
     let port: UInt16
 

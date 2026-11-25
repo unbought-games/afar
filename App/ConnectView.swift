@@ -1,93 +1,123 @@
 import SwiftUI
 
 struct ConnectView: View {
+    @EnvironmentObject private var library: ComputerLibrary
     let failure: String?
-    let reviewingLink: Bool
-    let replacingSession: Bool
-    let onConnect: (Endpoint) -> Void
-
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.dismiss) private var dismiss
-    @State private var host: String
-    @State private var edited = false
-
-    init(failure: String? = nil, destination: Endpoint? = nil, replacingSession: Bool = false,
-         onConnect: @escaping (Endpoint) -> Void) {
-        self.failure = failure
-        reviewingLink = destination != nil
-        self.replacingSession = replacingSession
-        self.onConnect = onConnect
-        let previous = UserDefaults.standard.string(forKey: "host").flatMap(Endpoint.init)
-        _host = State(initialValue: (destination ?? previous)?.address ?? "")
-    }
+    let add: () -> Void
+    let edit: (SavedComputer) -> Void
+    let connect: (SavedComputer) -> Void
 
     var body: some View {
-        let parsed = Endpoint.parse(host)
-        let endpoint = try? parsed.get()
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Image("\(AppIcon.current.rawValue)Preview")
-                            .resizable()
-                            .frame(width: 60, height: 60)
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
-                            .accessibilityHidden(true)
-                            .padding(.bottom, 6)
-                        Text(reviewingLink ? "Open connection" : "Connect to a computer")
-                            .font(.largeTitle.bold())
-                            .accessibilityAddTraits(.isHeader)
-                        Text(replacingSession ? "Connecting will end your current session." :
-                                "Enter the address of a computer with screen sharing enabled.")
-                            .foregroundStyle(.secondary)
+                    Text("Computers")
+                        .font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    if let failure {
+                        Label(failure, systemImage: "exclamationmark.circle")
+                            .font(.callout).foregroundStyle(.primary)
                     }
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Computer address").font(.subheadline.weight(.semibold))
-                        TextField("Computer address", text: $host, prompt: Text("Hostname or IP address"))
-                            .accessibilityIdentifier(reviewingLink ? "review-host" : "host")
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .submitLabel(.go)
-                            .onSubmit { if let endpoint { onConnect(endpoint) } }
-                            .onChange(of: host) { edited = true }
-                            .padding(14)
-                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
-                        if !host.isEmpty, case let .failure(error) = parsed {
-                            Text(error.message).font(.footnote).foregroundStyle(.red)
-                        } else if let failure, !edited {
-                            Text(failure).font(.callout).foregroundStyle(.red)
+                    if library.computers.isEmpty {
+                        VStack(spacing: 16) {
+                            HorizonComputer(width: 104)
+                                .padding(.bottom, 6)
+                            Text("Add your first computer")
+                                .font(.title2.bold())
+                            Text("Use the address of a Mac or PC with screen sharing turned on.")
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: 360)
+                            addButton.padding(.top, 4)
                         }
+                        .multilineTextAlignment(.center)
+                        .padding(28)
+                        .frame(maxWidth: .infinity)
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(library.computers) { computer in
+                                if computer.id != library.computers.first?.id {
+                                    Divider().padding(.leading, 18)
+                                }
+                                HStack(spacing: 0) {
+                                    Button { connect(computer) } label: {
+                                        HStack(spacing: 14) {
+                                            Image(systemName: "desktopcomputer")
+                                                .font(.title3.weight(.medium)).foregroundStyle(.secondary)
+                                                .frame(width: 42, height: 42)
+                                                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12))
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text(computer.title).font(.headline)
+                                                if computer.title != computer.endpoint.address {
+                                                    Text(computer.endpoint.address)
+                                                        .font(.subheadline).foregroundStyle(.secondary)
+                                                }
+                                            }
+                                            .multilineTextAlignment(.leading)
+                                            Spacer(minLength: 0)
+                                        }
+                                        .padding(.vertical, 16)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel(computer.title)
+                                    .accessibilityValue(computer.title == computer.endpoint.address ? "" : computer.endpoint.address)
+                                    .accessibilityHint("Connects to this computer.")
+                                    Button { edit(computer) } label: {
+                                        Image(systemName: "pencil.circle").font(.title3)
+                                            .frame(width: 44, height: 44)
+                                    }
+                                    .accessibilityLabel("Edit \(computer.title)")
+                                }
+                                .padding(.leading, 16).padding(.trailing, 6)
+                            }
+                        }
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+                        addButton
                     }
-                    Button {
-                        if let endpoint { onConnect(endpoint) }
-                    } label: {
-                        Text("Connect").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .accessibilityIdentifier(reviewingLink ? "review-connect" : "connect")
-                    .disabled(endpoint == nil)
                 }
-                .frame(maxWidth: 440)
-                .padding(24)
-                .padding(.top, horizontalSizeClass == .regular && verticalSizeClass == .regular ? 64 : 0)
+                .frame(maxWidth: 560)
+                .padding(.horizontal, 20).padding(.vertical, 20)
                 .frame(maxWidth: .infinity)
             }
-            .navigationTitle("Afar")
+            .background(Color(.systemGroupedBackground))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if reviewingLink {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                } else {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        NavigationLink { SettingsView() } label: {
-                            Label("Settings", systemImage: "gearshape")
-                        }
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 8) {
+                        Image("\(AppIcon.current.rawValue)Preview")
+                            .resizable().frame(width: 26, height: 26)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                        Text("Afar").font(.headline)
                     }
+                    .accessibilityElement(children: .ignore).accessibilityLabel("Afar")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink { SettingsView() } label: { Label("Settings", systemImage: "gearshape") }
                 }
             }
         }
+    }
+
+    private var addButton: some View {
+        Button(action: add) { Label("Add Computer", systemImage: "plus") }
+            .buttonStyle(.borderedProminent).controlSize(.large)
+    }
+}
+
+/// Use the horizon from the selected app icon as the screen of the empty-state Mac.
+private struct HorizonComputer: View {
+    let width: CGFloat
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Image("\(AppIcon.current.rawValue)Preview").resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: width, height: width * 0.64).clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .padding(3).background(.primary, in: RoundedRectangle(cornerRadius: 11))
+            Rectangle().frame(width: width * 0.1, height: 8)
+            Capsule().frame(width: width * 0.36, height: 3)
+        }
+        .foregroundStyle(.primary).accessibilityHidden(true)
     }
 }

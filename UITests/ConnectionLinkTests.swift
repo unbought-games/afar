@@ -30,14 +30,15 @@ final class ConnectionLinkTests: XCTestCase {
         waitForHost("second.invalid:5902")
         XCTAssertFalse(app.secureTextFields.firstMatch.exists)
         app.buttons["Cancel"].tap()
-        XCTAssertTrue(app.textFields["host"].waitForExistence(timeout: 5))
-        XCTAssertNotEqual(app.textFields["host"].value as? String, "second.invalid:5902")
+        XCTAssertTrue(app.buttons["Add Computer"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["second.invalid"].exists)
     }
 
     func testLinkConnectsAndCancelKeepsDesktop() throws {
         let env = ProcessInfo.processInfo.environment
         guard let port = env["VNC_E2E_PORT"] else { throw XCTSkip("Run with e2e/test.sh for a live desktop.") }
         let secret = try XCTUnwrap(env["VNC_E2E_PASSWORD"])
+        app.launch()
         app.terminate()
         try open("vnc://localhost:\(port)")
         waitForHost("localhost:\(port)")
@@ -76,8 +77,9 @@ final class ConnectionLinkTests: XCTestCase {
         dismissFixturePasswordPrompt(in: app)
         hotkeys.tap()
         app.buttons["Disconnect"].tap()
-        XCTAssertTrue(app.textFields["host"].waitForExistence(timeout: 10))
-        XCTAssertEqual(app.textFields["host"].value as? String, "127.0.0.1:\(port)")
+        XCTAssertTrue(app.buttons["Add Computer"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == %@ AND value == %@",
+                                                      "127.0.0.1", "127.0.0.1:\(port)")).firstMatch.exists)
     }
 }
 

@@ -68,6 +68,10 @@ class Fixture(socketserver.StreamRequestHandler):
         assert self.rsa_message(0) == b""
         der = self.server.der
         self.wfile.write(u32(len(der) + 7) + b"\x00\x01\x00\x00" + u16(len(der)) + der + b"\x00")
+        if getattr(self.server, "expect_cancel", False):
+            assert self.rfile.read(1) == b"", "Client sent account data before verifying the changed key"
+            print("Changed key: client canceled before credentials", flush=True)
+            raise EOFError
         identity = self.server.key.decrypt(self.rsa_message(2), padding.PKCS1v15())
         assert identity == u32(11) + u32(4) + b"afar" + bytes(3)
         # Use the published 4096-bit group with Apple's password prehash.
@@ -197,7 +201,7 @@ class Fixture(socketserver.StreamRequestHandler):
             threading.Thread(target=observe_input, daemon=True).start()
             sequences = [0] * self.server.strips
             order = 0
-            for iteration in range(150):
+            for iteration in range(1200 if isinstance(self, SavedComputerFixture) else 150):
                 if gone.is_set():
                     break
                 frame = 0
@@ -224,7 +228,7 @@ class Fixture(socketserver.StreamRequestHandler):
                     order += 1
                     if kind < 32:
                         frame += 1
-                        time.sleep(1 / (24 * self.server.strips))
+                        time.sleep(1 / (self.server.frame_rate * self.server.strips))
                 if iteration == 0:
                     print("Sent first synthetic video sequence", flush=True)
         except (EOFError, BrokenPipeError, ConnectionResetError, TimeoutError):
@@ -233,11 +237,37 @@ class Fixture(socketserver.StreamRequestHandler):
             video.close()
 
 
+class SavedComputerFixture(Fixture):
+    """Fresh process per test. Attempts 3/5 rotate the key, 6 withdraws it."""
+    def handle(self):
+        self.server.attempt += 1
+        attempt = self.server.attempt
+        if attempt == 6:
+            self.wfile.write(b"RFB 003.889\n")
+            take(self.rfile, 12)
+            self.wfile.write(bytes([1, 2]))
+            # The legacy worker can pause before selecting security type 2.
+            selected = self.rfile.read(1)
+            assert selected in (b"", bytes([2]))
+            if selected:
+                self.wfile.write(os.urandom(16))
+                assert self.rfile.read(1) == b"", "Client answered the legacy password challenge"
+            print("Missing key: client canceled before credentials", flush=True)
+            return
+        self.server.key = self.server.keys[1 if attempt == 3 or attempt >= 5 else 0]
+        self.server.der = self.server.key.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        self.server.expect_cancel = attempt == 3
+        super().handle()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=15940)
     parser.add_argument("--openssl", default="openssl")
     parser.add_argument("--strips", type=int, choices=(1, 4), default=1)
+    parser.add_argument("--saved-computers-test", action="store_true",
+                        help="Exercise matching, changed and missing keys for SavedComputerTests")
     args = parser.parse_args()
     params = subprocess.check_output([args.openssl, "genpkey", "-genparam", "-algorithm", "DH", "-pkeyopt", "group:modp_4096"])
     def clip(source):
@@ -252,13 +282,20 @@ def main():
             nals = [aggregate] + nals[3:]
         return nals
 
-    with socketserver.TCPServer(("127.0.0.1", args.port), Fixture) as server:
+    handler = SavedComputerFixture if args.saved_computers_test else Fixture
+    with socketserver.TCPServer(("127.0.0.1", args.port), handler) as server:
         server.modulus = serialization.load_pem_parameters(params).parameter_numbers().p
         server.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         server.der = server.key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        if args.saved_computers_test:
+            server.keys = [server.key, rsa.generate_private_key(public_exponent=65537, key_size=2048)]
+            server.attempt = 0
         server.strips = args.strips
         height = 720 if args.strips == 1 else 192
-        server.nals = clip(f"testsrc2=size=1280x{height}:rate=24")
+        server.frame_rate = 6 if args.saved_computers_test else 24
+        # A quiet, solid desktop leaves headroom for the UI automation process.
+        picture = "color=c=0x357c88:size" if args.saved_computers_test else "testsrc2=size"
+        server.nals = clip(f"{picture}=1280x{height}:rate=24")
         server.clicked = clip(f"color=c=0x22bb55:size=1280x{height}:rate=24")
         print("Fixture public key", hashlib.sha256(server.der).hexdigest(), flush=True)
         server.serve_forever()

@@ -6,8 +6,9 @@ use the [Afar Rust library](rust/afar/src/lib.rs) for screen sharing and input.
 ## Use Afar on iPhone and iPad
 
 1. Enable Screen Sharing on the remote Mac, or enable a compatible VNC server on another computer.
-2. Enter its hostname or IP address in Afar and tap **Connect**. If you have a connection link such as `vnc://office.local:5901`, tap it and review the address. The default port is 5900.
-3. Check the computer’s address and sign in with the account or screen sharing password it requests. Afar remembers the last address and saves successful logins in Keychain.
+2. Tap **Add Computer**, enter its hostname or IP address, and give it a name. Choose **Save and Connect** to open it now, or **Save** to add its row for later. A `vnc://office.local:5901` link opens an address review. Afar adds the computer when you trust its host key or first reach its desktop. The default port is 5900.
+3. Check the address and, when offered, verify the Mac’s host key with its owner. Choose **Save password** to store this login in this device’s Keychain. A trusted Mac with a matching key and saved login opens directly the next time you tap its row. Legacy connections still ask you to check the peer and sign in.
+4. Tap the pencil beside a computer to edit or forget it. Turning off password saving or forgetting the computer deletes its saved password. When upgrading from the last-address version, Afar imports the last address and username and clears the passwords that version saved automatically.
 
 Drag one finger to move the pointer, tap to click, and tap the keyboard button
 to type. Open the ellipsis menu to disconnect. Opening a connection link during
@@ -136,6 +137,12 @@ Run the Rust unit tests with `cargo test --locked --manifest-path rust/afar/Carg
 `localhost:5901`, plus a simulated Apple Remote Desktop authentication server on
 `localhost:5902`. It runs the unit, session and URL-opening UI suites on a booted simulator.
 Running tests directly in Xcode skips the cases that require those servers.
+
+To exercise the saved-computer lifecycle with two synthetic servers, run
+`SIMULATOR_UDID=<disposable-simulator> e2e/test-saved-computers.sh` on a simulator
+with an empty Afar library. The Apple fixture uses Python cryptography, OpenSSL 3
+and FFmpeg with libx265. Set `PYTHON` and `OPENSSL` to select those executables.
+The test checks matching, changed and missing keys and attaches four screenshots.
 
 ### macOS UI tests
 

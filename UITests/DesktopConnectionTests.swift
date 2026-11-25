@@ -37,7 +37,7 @@ final class DesktopConnectionTests: XCTestCase {
         let button = app.buttons["review-connect"]
         XCTAssertTrue(button.waitForExistence(timeout: 12))
         button.tap()
-        guard app.staticTexts[peer].waitForExistence(timeout: 12), app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", pin)).firstMatch.exists else {
+        guard app.staticTexts[peer].waitForExistence(timeout: 12), app.descendants(matching: .any).matching(NSPredicate(format: "value CONTAINS %@", pin)).firstMatch.exists else {
             XCTFail("Expected the selected peer and host fingerprint")
             return
         }
@@ -122,7 +122,7 @@ final class DesktopConnectionTests: XCTestCase {
         XCTAssertTrue(showsIncrementalUpdate(screenshot.image))
         app.buttons["Hotkeys"].tap()
         app.buttons["Disconnect"].tap()
-        XCTAssertTrue(app.textFields["host"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Add Computer"].waitForExistence(timeout: 10))
     }
 
     func testControlLocalDesktop() async throws {
@@ -130,13 +130,16 @@ final class DesktopConnectionTests: XCTestCase {
         guard let port = env["VNC_E2E_PORT"] else { throw XCTSkip("Requires the local X11 desktop.") }
         let app = XCUIApplication()
         app.launch()
-        let address = app.textFields["host"]
-        XCTAssertTrue(address.waitForExistence(timeout: 10))
-        address.tap()
-        if let previous = address.value as? String, previous != address.placeholderValue {
-            address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count))
+        let computer = app.buttons.matching(NSPredicate(format: "value == %@", "127.0.0.1:\(port)")).firstMatch
+        XCTAssertTrue(app.buttons["Add Computer"].waitForExistence(timeout: 10))
+        if !computer.exists {
+            app.buttons["Add Computer"].tap()
+            let address = app.textFields["host"]
+            address.tap()
+            address.typeText("127.0.0.1:\(port)")
+            app.buttons["Save"].tap()
         }
-        address.typeText("127.0.0.1:\(port)\n")
+        computer.tap()
         XCTAssertTrue(app.navigationBars["Sign in"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.textFields["Username"].exists)
         let secret = app.secureTextFields["Password"]
@@ -185,7 +188,7 @@ final class DesktopConnectionTests: XCTestCase {
         app.buttons["Escape"].tap()
         app.buttons["Hotkeys"].tap()
         app.buttons["Disconnect"].tap()
-        XCTAssertTrue(app.textFields["host"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Add Computer"].waitForExistence(timeout: 10))
     }
 
     func testSilentMacPausesControlsRecoversAndThenDisconnects() throws {
