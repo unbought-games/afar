@@ -28,6 +28,31 @@ final class DesktopTests: XCTestCase {
         add(proof)
     }
 
+    func testCorrectPasswordAfterRejection() throws {
+        guard let port = ProcessInfo.processInfo.environment["AFAR_MEDIA_FIXTURE_PORT"] else {
+            throw XCTSkip("Requires the synthetic HEVC server.")
+        }
+        let app = XCUIApplication()
+        app.launch()
+        app.checkBoxes["High Performance virtual display"].click()
+        enterAddress("127.0.0.1:\(port)", in: app)
+        let user = app.textFields["Mac username"]
+        XCTAssertTrue(user.waitForExistence(timeout: 12))
+        user.click()
+        user.typeText("afar")
+        let password = app.secureTextFields["Mac password"]
+        password.click()
+        password.typeText("wrong-fixture-password")
+        app.buttons["Sign In"].click()
+        XCTAssertTrue(app.staticTexts["Sign-in failed"].waitForExistence(timeout: 12))
+        XCTAssertEqual(user.value as? String, "afar")
+        XCTAssertFalse(app.textFields["Desktop address"].exists)
+        password.click()
+        password.typeText("fixture-only")
+        app.buttons["Sign In"].click()
+        XCTAssertTrue(app.images["Remote desktop"].waitForExistence(timeout: 15))
+    }
+
     func testInvalidAddress() {
         let app = XCUIApplication()
         app.launch()

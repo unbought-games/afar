@@ -19,12 +19,14 @@ struct SavedComputer: Codable, Equatable, Identifiable {
 
     var title: String { name.isEmpty ? endpoint.host : name }
 
-    func edited(name: String, endpoint: Endpoint, username: String, savesPassword: Bool) -> Self {
+    func edited(name: String, endpoint: Endpoint, username: String, savesPassword: Bool,
+                hasNewPassword: Bool = false) -> Self {
         var next = self
         next.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         next.endpoint = endpoint
         next.username = username
-        next.savesPassword = self.endpoint == endpoint && self.username == username && savesPassword
+        next.savesPassword = savesPassword && (hasNewPassword || (self.endpoint == endpoint && self.username == username))
+        if hasNewPassword { next.importedLastAddress = nil }
         if self.endpoint != endpoint { next.hostKey = nil }
         return next
     }
@@ -94,22 +96,23 @@ final class ComputerLibrary: ObservableObject {
         if let existing = computer(at: next.endpoint), existing.id != next.id { throw Conflict.duplicate }
     }
 
-    /// One mutation path for the editor and for the first authenticated frame.
-    /// Erase the old scope before publishing a changed record.
+    /// Update Keychain before publishing the matching computer details.
     func save(_ next: SavedComputer, replacing previous: SavedComputer?, password: String? = nil) throws {
         try check(previous, for: next)
         let scopeChanged = previous?.endpoint != next.endpoint || previous?.username != next.username
-        if let previous, previous.savesPassword,
-           scopeChanged || !next.savesPassword || previous.hostKey != next.hostKey {
-            try SavedPassword.remove(for: previous.endpoint, username: previous.username)
-        }
-        // A fresh record must not inherit an orphaned item (for example, if
-        // iOS kept Keychain across an uninstall or the app exited mid-save).
-        if scopeChanged || (previous?.savesPassword == false && next.savesPassword && password == nil) {
-            try SavedPassword.remove(for: next.endpoint, username: next.username)
-        }
         if next.savesPassword, let password {
             try SavedPassword.save(password, for: next.endpoint, username: next.username)
+        } else if scopeChanged || next.savesPassword != previous?.savesPassword || next.hostKey != previous?.hostKey {
+            // A new scope or a new opt-in must not adopt an orphaned item.
+            try SavedPassword.remove(for: next.endpoint, username: next.username)
+        }
+        if scopeChanged, let previous, previous.savesPassword {
+            do {
+                try SavedPassword.remove(for: previous.endpoint, username: previous.username)
+            } catch {
+                if next.savesPassword { try SavedPassword.remove(for: next.endpoint, username: next.username) }
+                throw error
+            }
         }
         var updated = computers
         if let index = updated.firstIndex(where: { $0.id == next.id }) {

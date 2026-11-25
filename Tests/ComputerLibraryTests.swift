@@ -62,8 +62,8 @@ struct ComputerLibraryTests {
         #expect(!newAccount.savesPassword && newAccount.hostKey == first.hostKey)
         #expect(SavedPassword.load(for: endpoint, username: "ada") == nil)
         #expect(SavedPassword.load(for: endpoint, username: "grace") == nil)
-        var optIn = newAccount
-        optIn.savesPassword = true
+        let optIn = newAccount.edited(name: newAccount.name, endpoint: endpoint, username: "grace",
+                                      savesPassword: true, hasNewPassword: true)
         try library.save(optIn, replacing: newAccount, password: "three")
         let optedOut = optIn.edited(name: optIn.name, endpoint: endpoint, username: "grace", savesPassword: false)
         try library.save(optedOut, replacing: optIn)
@@ -72,10 +72,12 @@ struct ComputerLibraryTests {
 
         let collision = optIn.edited(name: optIn.name, endpoint: otherEndpoint, username: "grace", savesPassword: true)
         #expect(throws: ComputerLibrary.Conflict.self) { try library.save(collision, replacing: optIn) }
-        let moved = optIn.edited(name: optIn.name, endpoint: Endpoint("moved.invalid")!, username: "grace", savesPassword: true)
-        try library.save(moved, replacing: optIn)
-        #expect(moved.hostKey == nil && !moved.savesPassword)
+        let moved = optIn.edited(name: optIn.name, endpoint: Endpoint("moved.invalid")!, username: "grace",
+                                 savesPassword: true, hasNewPassword: true)
+        try library.save(moved, replacing: optIn, password: "new destination")
+        #expect(moved.hostKey == nil && moved.savesPassword)
         #expect(SavedPassword.load(for: endpoint, username: "grace") == nil)
+        #expect(SavedPassword.load(for: moved.endpoint, username: "grace") == "new destination")
         library = ComputerLibrary(defaults: defaults)
         #expect(library.computers == [moved, other])
         try library.forget(moved)

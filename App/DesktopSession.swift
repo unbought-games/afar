@@ -13,9 +13,9 @@ final class DesktopSession {
     var heldModifiers: Set<Modifier> = []
     @ObservationIgnored private(set) var frame: DesktopFrame?
     @ObservationIgnored private var connection: RustDesktopConnection?
-    private let finish: (String?) -> Void
+    private let finish: (AfarErrorReport?) -> Void
 
-    init(connection: RustDesktopConnection, finish: @escaping (String?) -> Void) {
+    init(connection: RustDesktopConnection, finish: @escaping (AfarErrorReport?) -> Void) {
         self.connection = connection
         self.finish = finish
     }

@@ -5,14 +5,13 @@ import SwiftUI
 final class DesktopConnectionModel: Identifiable {
     let id: UUID
     let endpoint: Endpoint
-    let finish: (String?) -> Void
+    let finish: (AfarErrorReport?) -> Void
     private let library: ComputerLibrary
     private var automaticLogin: Bool
     private(set) var saved: SavedComputer?
     var username: String
     private(set) var savesPassword = false
-    // Only retain a submitted password until the first frame if saving was requested.
-    private var submitted: (account: String, passwordToSave: String?)?
+    private var submittedComputer: SavedComputer?
     var password = ""
     private var connection: RustDesktopConnection?
     var status = AFAR_CONNECTING
@@ -22,12 +21,14 @@ final class DesktopConnectionModel: Identifiable {
     var desktop: DesktopSession?
     var hasFrame = false
     var recoveryMessage = ""
+    var recoveryReport: AfarErrorReport?
+    private(set) var signInError: AfarErrorReport?
     private var active = true
     @ObservationIgnored private var observation: Task<Void, Never>?
     var account: String { username.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     init(id: UUID, endpoint: Endpoint, library: ComputerLibrary, automaticLogin: Bool,
-         finish: @escaping (String?) -> Void) {
+         finish: @escaping (AfarErrorReport?) -> Void) {
         self.id = id
         self.endpoint = endpoint
         self.library = library
@@ -47,15 +48,16 @@ final class DesktopConnectionModel: Identifiable {
         do {
             try library.save(next, replacing: saved)
             saved = next
+            signInError = nil
             password = ""
             savesPassword = false
-        } catch { finish(error.localizedDescription) }
+        } catch { finish(AfarErrorReport(message: error.localizedDescription, diagnostic: "MAC-TRUST-REPLACE · Replacing the saved host key")) }
     }
 
     func selectAccount(_ method: DesktopLoginMethod) {
         let name = method == .vncPassword ? "" : account
         savesPassword = saved?.username == name && saved?.savesPassword == true
-        password = savesPassword && !needsFirstTrust
+        password = savesPassword && signInError == nil
             ? SavedPassword.load(for: endpoint, username: name) ?? "" : ""
     }
 
@@ -66,7 +68,7 @@ final class DesktopConnectionModel: Identifiable {
             do {
                 try library.save(next, replacing: saved)
                 saved = next
-            } catch { finish(error.localizedDescription); return }
+            } catch { finish(AfarErrorReport(message: error.localizedDescription, diagnostic: "MAC-PASSWORD-PREFERENCE · Removing a saved password")); return }
         }
         savesPassword = enabled
     }
@@ -75,41 +77,43 @@ final class DesktopConnectionModel: Identifiable {
         guard saved?.hostKey == nil || saved?.hostKey == fingerprint,
               method.accepts(username: account, password: password), let connection else { return }
         var computer = saved ?? SavedComputer(endpoint: endpoint)
+        computer.username = method == .vncPassword ? "" : account
+        computer.hostKey = fingerprint
+        computer.savesPassword = savesPassword
+        computer.importedLastAddress = nil
         do {
-            if needsFirstTrust {
-                // The user verified this key even if the password is rejected or
-                // the first frame never arrives. Future attempts must honor it.
-                computer.hostKey = fingerprint
-                computer.username = account
-                computer.savesPassword = false
-                try library.save(computer, replacing: saved)
+            if needsFirstTrust || savesPassword {
+                // Trust and Keychain storage are explicit choices at sign-in.
+                try library.save(computer, replacing: saved, password: savesPassword ? password : nil)
                 saved = computer
             } else {
                 try library.check(saved, for: computer)
             }
         } catch {
-            finish(error.localizedDescription)
+            finish(AfarErrorReport(message: error.localizedDescription, diagnostic: "MAC-SIGNIN-SAVE · Applying trust and password choices before sign-in"))
             return
         }
         if connection.confirm(method, username: account, password: password) {
-            submitted = (method == .vncPassword ? "" : account, savesPassword ? password : nil)
+            signInError = nil
+            submittedComputer = computer
             password = ""
             status = AFAR_AUTHENTICATING
         } else {
-            finish("Couldn’t sign in. Check your login details and try again.")
+            finish(AfarErrorReport(message: "Couldn’t sign in. Check your login details and try again.", diagnostic: "MAC-LOGIN-SUBMIT · The session did not accept the login submission."))
         }
     }
 
     func start() {
         guard connection == nil else { return }
         guard let session = RustDesktopConnection(endpoint: endpoint) else {
-            finish("Couldn’t start screen sharing. Try connecting again.")
+            finish(AfarErrorReport(message: "Couldn’t start screen sharing. Try connecting again.", diagnostic: "DESKTOP-START · The Rust session could not be created."))
             return
         }
         connection = session
         desktop = DesktopSession(connection: session, finish: finish)
         observation = Task { [weak self] in
             await session.observe { [weak self] update in
+                guard self?.connection === session else { return }
                 self?.receive(update)
             }
             if self?.connection === session { self?.close() }
@@ -132,7 +136,7 @@ final class DesktopConnectionModel: Identifiable {
         desktop = nil
         connection?.close()
         connection = nil
-        submitted = nil
+        submittedComputer = nil
         password = ""
         hasFrame = false
         status = AFAR_CONNECTING
@@ -140,52 +144,72 @@ final class DesktopConnectionModel: Identifiable {
 
     deinit { observation?.cancel() }
 
+    private func receiveFailure(_ code: Int, report: AfarErrorReport) {
+        if connection?.credentialsRejected == true, submittedComputer != nil {
+            // Negotiate a fresh challenge and verify the peer again. The next
+            // credential submission belongs to the person correcting the login.
+            close()
+            automaticLogin = false
+            signInError = report
+            start()
+        } else if code == AFAR_CLOSED {
+            finish(report)
+        } else {
+            recoveryReport = report
+            recoveryMessage = report.message
+            desktop?.interrupted()
+            status = code
+        }
+    }
+
     private func receive(_ update: RustDesktopConnection.Update) {
         switch update {
         case let .login(identity, method):
             defer { automaticLogin = false }
-            submitted = nil
+            submittedComputer = nil
             hasFrame = false
             desktop?.interrupted()
             let lines = identity.split(separator: "\n", maxSplits: 1)
             peerAddress = lines.first.map(String.init) ?? identity
             fingerprint = lines.count == 2 ? String(lines[1]) : nil
+            let isCredentialRetry = signInError != nil && loginMethod == method
             loginMethod = method
             password = ""
             status = AFAR_CONFIRM_PEER
             if let pinned = saved?.hostKey, pinned != fingerprint { return }
-            selectAccount(method)
+            if !isCredentialRetry { selectAccount(method) }
             if automaticLogin, active, let fingerprint, saved?.hostKey == fingerprint,
                savesPassword, !password.isEmpty {
                 confirm(method)
             }
+        case let .failure(code, report):
+            receiveFailure(code, report: report)
         case let .status(code, detail):
-            if code == AFAR_CLOSED {
+            recoveryReport = nil
+            if code == AFAR_CLOSED || code == AFAR_AWAITING_RETRY {
+                if code == AFAR_CLOSED, connection?.backgroundLimitReached == true { finish(nil); return }
                 let message = detail.isEmpty ? "The connection closed. Check the computer and try again." : detail
-                finish(connection?.backgroundLimitReached == true ? nil : message)
+                let diagnostic = code == AFAR_CLOSED ? "DESKTOP-CLOSED · The connection worker ended the session." : "DESKTOP-RETRY · The connection worker requested a retry."
+                receiveFailure(code, report: AfarErrorReport(message: message, diagnostic: diagnostic))
                 return
             }
-            if code == AFAR_AWAITING_RETRY || code == AFAR_VIDEO_PAUSED { recoveryMessage = detail }
-            if [AFAR_CHECKING, AFAR_RETRYING, AFAR_AWAITING_RETRY].contains(code) { desktop?.interrupted() }
+            if code == AFAR_VIDEO_PAUSED { recoveryMessage = detail }
+            if [AFAR_CHECKING, AFAR_RETRYING].contains(code) { desktop?.interrupted() }
             status = code
         case let .frame(image):
             desktop?.update(image)
             if !hasFrame {
-                var next = saved ?? SavedComputer(endpoint: endpoint)
-                guard let submitted else { return }
-                next.importedLastAddress = nil
-                next.username = submitted.account
-                next.hostKey = fingerprint
-                next.savesPassword = submitted.passwordToSave != nil
+                guard let next = submittedComputer else { return }
                 do {
-                    try library.save(next, replacing: saved, password: submitted.passwordToSave)
+                    if next != saved { try library.save(next, replacing: saved) }
+                    else { try library.check(saved, for: next) }
                     saved = next
                 } catch {
                     password = ""
-                    finish(error.localizedDescription)
+                    finish(AfarErrorReport(message: error.localizedDescription, diagnostic: "MAC-DESKTOP-SAVE · Saving the computer after its first frame"))
                     return
                 }
-                self.submitted = nil
+                submittedComputer = nil
                 hasFrame = true
             }
         }

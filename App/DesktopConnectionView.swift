@@ -5,6 +5,7 @@ struct DesktopConnectionView: View {
     @Bindable var model: DesktopConnectionModel
     @FocusState private var editingPassword: Bool
 
+    @Environment(\.verticalSizeClass) private var heightClass
     @Environment(\.scenePhase) private var phase
     @Environment(\.isEnabled) private var focused
     @AppStorage("backgroundConnection") private var backgroundConnection = BackgroundConnection.keep
@@ -13,6 +14,7 @@ struct DesktopConnectionView: View {
         ZStack {
             if let desktop = model.desktop {
                 SessionView(session: desktop, isRendering: model.hasFrame)
+                    .id(ObjectIdentifier(desktop))
                     .opacity(model.hasFrame ? 1 : 0)
                     .allowsHitTesting(model.hasFrame && model.status == AFAR_LIVE)
                     .disabled(!model.hasFrame || model.status != AFAR_LIVE)
@@ -20,7 +22,8 @@ struct DesktopConnectionView: View {
             }
             if model.status == AFAR_AWAITING_RETRY {
                 VStack(spacing: 16) {
-                    Text(model.recoveryMessage).multilineTextAlignment(.center)
+                    if let report = model.recoveryReport { ErrorNotice(report: report) }
+                    else { Text(model.recoveryMessage).multilineTextAlignment(.center) }
                     Button("Try Again") { model.retry() }.buttonStyle(.borderedProminent)
                     Button("Cancel") { model.finish(nil) }
                 }.padding()
@@ -70,31 +73,28 @@ struct DesktopConnectionView: View {
     private func signInView(method: DesktopLoginMethod) -> some View {
         NavigationStack {
             Form {
-                Section {
-                    if let saved = model.saved, !saved.name.isEmpty { Text(saved.title).font(.headline) }
-                    Text(model.endpoint.address).textSelection(.enabled)
-                    if model.peerAddress != model.endpoint.address {
-                        Text(model.peerAddress).foregroundStyle(.secondary).textSelection(.enabled)
-                    }
-                    if let fingerprint = model.fingerprint {
-                        HostKeyView(title: "Host key", key: fingerprint)
-                    }
-                } header: {
-                    Text("Computer")
-                } footer: {
-                    Text(model.fingerprint == nil
-                         ? "Check the address and use a network you trust. Screen sharing traffic is unencrypted."
-                         : (model.saved?.hostKey == nil ? "Verify this key with the owner before trusting this Mac. Its physical display may turn off." :
-                                "The host key matches the Mac you trusted. Its physical display may turn off."))
+                if let saved = trustedRetryComputer {
+                    if heightClass != .compact { trustedComputerSection(saved) }
+                } else {
+                    computerSection
                 }
                 Section {
+                    if let report = model.signInError {
+                        ErrorNotice(report: report, title: "Sign-in failed")
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                    }
                     if method == .appleAccount {
-                        TextField("Username", text: Binding(get: { model.username }, set: { value in
-                            let previous = model.account
-                            model.username = value
-                            if model.account != previous { model.selectAccount(method) }
-                        }))
-                        .textContentType(.username)
+                        LabeledContent("Username") {
+                            TextField("Username", text: Binding(get: { model.username }, set: { value in
+                                let previous = model.account
+                                model.username = value
+                                if model.account != previous { model.selectAccount(method) }
+                            }), prompt: Text("Account name"))
+                            .textContentType(.username)
+                            .multilineTextAlignment(.trailing)
+                            .accessibilityIdentifier("Username")
+                        }
                     }
                     SecureField("Password", text: $model.password)
                         .textContentType(.password)
@@ -114,10 +114,15 @@ struct DesktopConnectionView: View {
                                 "Use the computer’s screen sharing password.")
                     }
                 }
+                if heightClass == .compact, let saved = trustedRetryComputer {
+                    trustedComputerSection(saved)
+                }
             }
+            .listSectionSpacing(.compact)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
-            .navigationTitle("Sign in")
+            .navigationTitle(heightClass == .compact ? trustedRetryComputer.map { "Sign in to \($0.title)" } ?? "Sign in" : "Sign in")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(model.needsFirstTrust ? "Trust and Sign In" : "Sign In") { model.confirm(method) }
@@ -128,6 +133,50 @@ struct DesktopConnectionView: View {
                     Button("Cancel") { model.finish(nil) }
                 }
             }
+        }
+    }
+
+    private var trustedRetryComputer: SavedComputer? {
+        guard model.signInError != nil, let saved = model.saved,
+              let key = saved.hostKey, key == model.fingerprint else { return nil }
+        return saved
+    }
+
+    private func trustedComputerSection(_ computer: SavedComputer) -> some View {
+        Section {
+            DisclosureGroup {
+                Text(model.peerAddress).textSelection(.enabled)
+                if let key = computer.hostKey { HostKeyView(title: "Trusted host key", key: key) }
+            } label: {
+                Label {
+                    VStack(alignment: .leading) {
+                        Text(computer.title).font(.headline)
+                        if computer.title != model.endpoint.address {
+                            Text(model.endpoint.address).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                } icon: { Image(systemName: "desktopcomputer") }
+            }
+        }
+    }
+
+    private var computerSection: some View {
+        Section {
+            if let saved = model.saved, !saved.name.isEmpty { Text(saved.title).font(.headline) }
+            Text(model.endpoint.address).textSelection(.enabled)
+            if model.peerAddress != model.endpoint.address {
+                Text(model.peerAddress).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            if let fingerprint = model.fingerprint {
+                HostKeyView(title: "Host key", key: fingerprint)
+            }
+        } header: {
+            Text("Computer")
+        } footer: {
+            Text(model.fingerprint == nil
+                 ? "Check the address and use a network you trust. Screen sharing traffic is unencrypted."
+                 : (model.saved?.hostKey == nil ? "Verify this key with the owner before trusting this Mac. Its physical display may turn off." :
+                        "The host key matches the Mac you trusted. Its physical display may turn off."))
         }
     }
 }

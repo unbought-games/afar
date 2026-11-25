@@ -28,6 +28,10 @@ struct EndToEndTests {
                     #expect(CGSize(width: image.image.width, height: image.image.height) == expectedSize)
                     receivedFrame = true
                     session.close()
+                case let .failure(code, report) where code == AFAR_CLOSED:
+                    #expect(signedIn, "Connection ended before sign-in: \(report.message)")
+                    #expect(!report.diagnostic.isEmpty)
+                    closed = true
                 case let .status(code, reason) where code == AFAR_CLOSED:
                     #expect(signedIn, "Connection ended before sign-in: \(reason)")
                     #expect(!reason.isEmpty)

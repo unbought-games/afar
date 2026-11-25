@@ -11,7 +11,7 @@ use recovery::Recovery;
 pub use recovery::{Presentation, Reason, Visit};
 pub(crate) mod route;
 
-use crate::Endpoint;
+use crate::{Endpoint, error_report::ErrorReport};
 use std::{
     future::Future,
     io,
@@ -46,7 +46,20 @@ pub enum Status {
 struct State {
     recovery: Recovery,
     status: Status,
+    diagnostic: Option<String>,
     frame: Option<Frame>,
+}
+impl State {
+    fn failure_message(&mut self, error: &io::Error, fallback: Option<&str>) -> String {
+        if let Some(report) = ErrorReport::from_io(error) {
+            self.diagnostic = Some(report.diagnostic.clone());
+            return report.message.clone();
+        }
+        self.diagnostic = fallback.map(|_| error.to_string());
+        fallback
+            .map(str::to_owned)
+            .unwrap_or_else(|| error.to_string())
+    }
 }
 struct Shared {
     video: Mutex<high_performance::Queue>,
@@ -71,6 +84,7 @@ impl Shared {
             state: Mutex::new(State {
                 recovery: Recovery::default(),
                 status: Status::Connecting,
+                diagnostic: None,
                 frame: None,
             }),
         }
@@ -104,6 +118,7 @@ impl Shared {
         {
             s.recovery.background = None;
             s.recovery.invalidate(Reason::BackgroundLimit);
+            s.diagnostic = None;
             s.status = Status::Closed(String::new());
             s.frame = None;
             self.input.push(Input::Release);
@@ -294,9 +309,9 @@ impl WatchSession {
                     let mut state = worker.state.lock().unwrap();
                     if !matches!(state.status, Status::Closed(_)) {
                         state.recovery.reason = Reason::classify(&error);
-                        let detail = if state.recovery.reason == Reason::TransportLost {
-                            format!("The connection to the computer ended. Check the network and screen sharing, then try again. ({error})")
-                        } else { error.to_string() };
+                        let fallback = (state.recovery.reason == Reason::TransportLost).then_some(
+                            "The connection to the computer ended. Check the network and screen sharing, then try again.");
+                        let detail = state.failure_message(&error, fallback);
                         state.status = Status::Closed(detail);
                         state.frame = None;
                     }
@@ -442,6 +457,7 @@ impl WatchSession {
         if let Some(tx) = self.cancel.take() {
             let mut state = self.shared.state.lock().unwrap();
             state.recovery.invalidate(Reason::Cancelled);
+            state.diagnostic = None;
             state.status = Status::Closed(String::new());
             state.frame = None;
             self.shared.input.push(Input::Release);
@@ -537,11 +553,9 @@ async fn run_session(
                 && !matches!(reason, Reason::TrustChanged | Reason::Protocol)
             {
                 s.recovery.invalidate(reason);
-                let message = if reason == Reason::TransportLost {
-                    "Couldn’t reach the computer. Check the network, then try again.".into()
-                } else {
-                    error.to_string()
-                };
+                let fallback = (reason == Reason::TransportLost)
+                    .then_some("Couldn’t reach the computer. Check the network, then try again.");
+                let message = s.failure_message(&error, fallback);
                 s.recovery.prompt_open();
                 s.status = Status::AwaitingRetry(message);
             } else {

@@ -97,7 +97,27 @@ unsafe extern "C" fn afar_watch_status(
     detail: *mut c_char,
     capacity: usize,
 ) -> i32 {
-    let (code, text) = match handle.status() {
+    unsafe { afar_watch_status_report(handle, detail, capacity, ptr::null_mut(), 0) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn afar_watch_status_report(
+    handle: &WatchSession,
+    detail: *mut c_char,
+    capacity: usize,
+    diagnostic: *mut c_char,
+    diagnostic_capacity: usize,
+) -> i32 {
+    let status = {
+        let state = handle.shared.state.lock().unwrap();
+        let diagnostics = match state.status {
+            Status::Closed(_) | Status::AwaitingRetry(_) => state.diagnostic.as_deref(),
+            _ => None,
+        };
+        unsafe { write_text(diagnostic, diagnostic_capacity, diagnostics) };
+        state.status.clone()
+    };
+    let (code, text) = match status {
         Status::Connecting => (0, None),
         Status::ConfirmPeer(prompt) => {
             let mut text = prompt.peer.to_string();
@@ -125,15 +145,19 @@ unsafe extern "C" fn afar_watch_status(
         ),
         Status::Closed(s) => (5, Some(s)),
     };
+    unsafe { write_text(detail, capacity, text.as_deref()) };
+    code
+}
+
+unsafe fn write_text(detail: *mut c_char, capacity: usize, text: Option<&str>) {
     if !detail.is_null() && capacity > 0 {
-        let text = text.as_deref().unwrap_or("").as_bytes();
+        let text = text.unwrap_or("").as_bytes();
         let n = text.len().min(capacity - 1);
         unsafe {
             ptr::copy_nonoverlapping(text.as_ptr(), detail.cast(), n);
             *detail.add(n) = 0;
         }
     }
-    code
 }
 
 #[unsafe(no_mangle)]

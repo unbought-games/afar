@@ -25,6 +25,8 @@ void afar_desktop_prefer_size(const AfarWatch *, uint16_t width, uint16_t height
 bool afar_desktop_uses_video(const AfarWatch *);
 AfarWatch *afar_watch_start(const char *host, uint16_t port);
 int32_t afar_watch_status(const AfarWatch *, char *detail, size_t capacity);
+// Same status snapshot, with optional technical details for an error report.
+int32_t afar_watch_status_report(const AfarWatch *, char *detail, size_t capacity, char *diagnostic, size_t diagnostic_capacity);
 // AFAR_CONFIRM_PEER detail is the socket peer address. Query the pending
 // method before prompting; unknown methods should stop the attempt.
 enum { AFAR_LOGIN_UNAVAILABLE = 0, AFAR_LOGIN_VNC_PASSWORD = 2, AFAR_LOGIN_APPLE_ACCOUNT = 30 };

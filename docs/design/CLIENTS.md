@@ -29,6 +29,12 @@ Every client must provide a way to cancel connection attempts and disconnect an 
 
 A useful minimal client needs connection entry, a display view, input handling, connection status, credential/trust interaction, disconnect/cancel, and readable errors. Discovery, account login, tabs and saved favorites are optional product features.
 
+## Error messages and details
+
+Place the error where the person can act on it. For rejected credentials, return to sign-in for the selected computer, retain the username, and clear the password field. Show what happened and, when possible, what the person can do next. Give each message a **Details** action that opens a readable report with **Copy details**. The report should identify the operation, failing condition and searchable code, together with the time and app build. Keep credentials and private payloads out of the report.
+
+On Apple platforms, create an `AfarErrorReport` at the failure site and present it with `ErrorNotice(report:)`. Rust failure sites can use `ErrorReport::error` to pass the message and diagnostic through the connection status API as separate fields. [Shared Apple components](../../Apple/Shared/ErrorNotice.swift) · [Rust error report](../../rust/afar/src/error_report.rs)
+
 ## Windows
 
 - Choose the native application stack independently; consume Rust directly or through a tested binding/ABI.

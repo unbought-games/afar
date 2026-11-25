@@ -97,7 +97,9 @@ class Fixture(socketserver.StreamRequestHandler):
         key = hash512(pad(pow(a * pow(verifier, u, n) % n, b, n)))
         mask = bytes(x ^ y for x, y in zip(hash512(pad(n)), hash512(pad(5))))
         proof = hash512(mask, hash512(b""), salt, pad(a), pad(public), key)
-        assert hmac.compare_digest(p[519:583], proof)
+        if not hmac.compare_digest(p[519:583], proof):
+            self.wfile.write(u32(6) + u32(2) + u16(0))
+            raise EOFError
         self.wfile.write(sasl(3, b"\x40" + hash512(pad(a), proof, key) + b"\x10" + os.urandom(16) + bytes(6)) + bytes(4))
         return hashlib.sha256(key).digest()[:16]
 

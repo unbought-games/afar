@@ -15,6 +15,7 @@ targetTemplates:
           - $(SRCROOT)/rust/afar/src/apple/records.rs
           - $(SRCROOT)/rust/afar/src/apple/video.rs
           - $(SRCROOT)/rust/afar/src/watch/high_performance.rs
+          - $(SRCROOT)/rust/afar/src/error_report.rs
           - $(SRCROOT)/rust/afar/src/lib.rs
           - $(SRCROOT)/rust/afar/src/ffi.rs
           - $(SRCROOT)/rust/afar/src/rfb/mod.rs

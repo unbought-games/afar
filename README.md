@@ -6,9 +6,9 @@ use the [Afar Rust library](rust/afar/src/lib.rs) for screen sharing and input.
 ## Use Afar on iPhone and iPad
 
 1. Enable Screen Sharing on the remote Mac, or enable a compatible VNC server on another computer.
-2. Tap **Add Computer**, enter its hostname or IP address, and give it a name. Choose **Save and Connect** to open it now, or **Save** to add its row for later. A `vnc://office.local:5901` link opens an address review. Afar adds the computer when you trust its host key or first reach its desktop. The default port is 5900.
-3. Check the address and, when offered, verify the Mac’s host key with its owner. Choose **Save password** to store this login in this device’s Keychain. A trusted Mac with a matching key and saved login opens directly the next time you tap its row. Legacy connections still ask you to check the peer and sign in.
-4. Tap the pencil beside a computer to edit or forget it. Turning off password saving or forgetting the computer deletes its saved password. When upgrading from the last-address version, Afar imports the last address and username and clears the passwords that version saved automatically.
+2. Tap **Add Computer**, enter its hostname or IP address, and optionally give it a name. To save a login now, enter the username if the computer uses one, turn on **Save password**, and enter the password. Choose **Save and Connect** to open it now, or **Save** to add its row for later. A `vnc://office.local:5901` link opens an address review. Afar adds the computer when you trust its host key, choose to save its login at sign-in, or first reach its desktop. The default port is 5900.
+3. Check the address and, when offered, verify the Mac’s host key with its owner. Sign-in fills in the saved login. You can also enter or update the password here and choose **Save password** to keep it in this device’s Keychain. A trusted Mac with a matching key and saved login opens directly the next time you tap its row. Legacy connections still ask you to check the peer and sign in.
+4. Tap the pencil beside a computer to edit its details, add or replace its password, or forget it. Turning off password saving or forgetting the computer deletes its saved password. When upgrading from the last-address version, Afar imports the last address and username and clears the passwords that version saved automatically.
 
 Drag one finger to move the pointer, tap to click, and tap the keyboard button
 to type. Open the ellipsis menu to disconnect. Opening a connection link during

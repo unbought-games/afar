@@ -34,6 +34,25 @@ final class ConnectionLinkTests: XCTestCase {
         XCTAssertFalse(app.buttons["second.invalid"].exists)
     }
 
+    func testUnavailableComputerHasItsOwnRetryScreen() throws {
+        guard let port = ProcessInfo.processInfo.environment["AFAR_OFFLINE_PORT"] else {
+            throw XCTSkip("Requires an unused loopback port.")
+        }
+        let address = "127.0.0.1:\(port)"
+        app.launch()
+        try open("vnc://\(address)")
+        waitForHost(address)
+        app.buttons["review-connect"].tap()
+        for attempt in 1...2 {
+            XCTAssertTrue(app.staticTexts["Connection failed"].waitForExistence(timeout: 15))
+            XCTAssertTrue(app.staticTexts[address].exists)
+            XCTAssertFalse(app.buttons["Add Computer"].exists)
+            if attempt == 1 { app.buttons["Try Again"].tap() }
+        }
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["Add Computer"].waitForExistence(timeout: 5))
+    }
+
     func testLinkConnectsAndCancelKeepsDesktop() throws {
         let env = ProcessInfo.processInfo.environment
         guard let port = env["VNC_E2E_PORT"] else { throw XCTSkip("Run with e2e/test.sh for a live desktop.") }

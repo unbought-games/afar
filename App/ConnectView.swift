@@ -2,7 +2,6 @@ import SwiftUI
 
 struct ConnectView: View {
     @EnvironmentObject private var library: ComputerLibrary
-    let failure: String?
     let add: () -> Void
     let edit: (SavedComputer) -> Void
     let connect: (SavedComputer) -> Void
@@ -13,10 +12,6 @@ struct ConnectView: View {
                 VStack(alignment: .leading, spacing: 24) {
                     Text("Computers")
                         .font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                    if let failure {
-                        Label(failure, systemImage: "exclamationmark.circle")
-                            .font(.callout).foregroundStyle(.primary)
-                    }
                     if library.computers.isEmpty {
                         VStack(spacing: 16) {
                             HorizonComputer(width: 104)

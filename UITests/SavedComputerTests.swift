@@ -7,7 +7,7 @@ final class SavedComputerTests: XCTestCase {
     private let studio = "Recording studio · Editing workstation by the window"
 
     private func shot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
@@ -45,16 +45,19 @@ final class SavedComputerTests: XCTestCase {
         XCTAssertTrue(app.buttons["Add Computer"].waitForExistence(timeout: 15))
     }
 
+    private func enablePasswordSaving() {
+        let toggle = app.switches["Save password"].firstMatch
+        if !toggle.isHittable { app.collectionViews.firstMatch.swipeUp() }
+        XCTAssertEqual(toggle.value as? String, "0")
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        XCTAssertEqual(toggle.value as? String, "1")
+    }
+
     private func signIn(password: String, save: Bool) {
         let toggle = app.switches["Save password"].firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
         XCTAssertEqual(toggle.value as? String, "0")
-        if save {
-            // XCTest exposes the entire Form row as a switch. Its control is
-            // at the trailing edge; the center can be empty space.
-            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-            XCTAssertEqual(toggle.value as? String, "1")
-        }
+        if save { enablePasswordSaving() }
         let field = app.secureTextFields["Password"]
         XCTAssertTrue([field.placeholderValue, "", nil].contains(field.value as? String))
         input(field, password)
@@ -73,9 +76,17 @@ final class SavedComputerTests: XCTestCase {
         input(app.descendants(matching: .any)["Computer name"].firstMatch, home)
         input(app.textFields["host"], "127.0.0.1:\(port)")
         input(app.textFields["Username"], "afar")
+        enablePasswordSaving()
+        input(app.secureTextFields["Password"], "fixture-only")
         tap(app.buttons["Save"])
+        app.terminate()
+        app.launch()
         tap(app.buttons[home])
-        signIn(password: "fixture-only", save: true)
+        let trust = app.buttons["Sign In"]
+        XCTAssertTrue(trust.waitForExistence(timeout: 10))
+        XCTAssertEqual(trust.label, "Trust and Sign In")
+        XCTAssertTrue(trust.isEnabled)
+        tap(trust)
         relaunchFromDesktop()
 
         XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://localhost:\(legacy)")))
@@ -85,6 +96,8 @@ final class SavedComputerTests: XCTestCase {
         relaunchFromDesktop()
         tap(app.buttons["Edit localhost"])
         input(app.descendants(matching: .any)["Computer name"].firstMatch, studio)
+        enablePasswordSaving()
+        input(app.secureTextFields["Password"], "studio-test")
         tap(app.buttons["Save"])
 
         app.terminate()
@@ -93,7 +106,7 @@ final class SavedComputerTests: XCTestCase {
         XCTAssertEqual(app.buttons[studio].value as? String, "localhost:\(legacy)")
         shot("02 Computers")
         tap(app.buttons[studio])
-        signIn(password: "studio-test", save: false)
+        tap(app.buttons["Sign In"]) // Legacy peers still require explicit sign-in with the saved login.
         relaunchFromDesktop()
         tap(app.buttons["Edit " + studio])
         XCTAssertTrue(app.navigationBars["Edit computer"].waitForExistence(timeout: 8))
@@ -135,6 +148,47 @@ final class SavedComputerTests: XCTestCase {
         XCTAssertTrue(password.waitForExistence(timeout: 10))
         XCTAssertTrue([password.placeholderValue, "", nil].contains(password.value as? String))
         tap(app.buttons["Cancel"])
+        tap(app.buttons["Edit " + home])
+        enablePasswordSaving()
+        input(app.secureTextFields["Password"], "wrong-fixture-password")
+        tap(app.buttons["Save"])
+        dismissFixturePasswordPrompt(in: app)
+        tap(app.buttons[home]) // Reject the automatic login for a trusted computer.
+        let message = "The Mac rejected the password for this account. Check the username and password and try again."
+        let diagnostic = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "MAC-PASSWORD-REJECTED")).firstMatch
+        XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 10))
+        XCTAssertFalse(diagnostic.exists)
+        XCTAssertTrue(app.navigationBars["Sign in"].exists)
+        XCTAssertTrue(app.secureTextFields["Password"].exists)
+        XCTAssertFalse(app.buttons["Add Computer"].exists)
+        dismissFixturePasswordPrompt(in: app)
+        shot("05 Password rejected")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let landscape = NSPredicate { _, _ in
+            MainActor.assumeIsolated { self.app.frame.width > self.app.frame.height }
+        }
+        wait(for: [expectation(for: landscape, evaluatedWith: app)], timeout: 5)
+        XCTAssertTrue(app.staticTexts[message].isHittable)
+        XCTAssertTrue(password.isHittable)
+        XCTAssertLessThanOrEqual(password.frame.maxY, app.frame.maxY)
+        shot("05 Landscape password rejected")
+        XCUIDevice.shared.orientation = .portrait
+        tap(app.buttons["error-details"])
+        XCTAssertTrue(diagnostic.waitForExistence(timeout: 5))
+        XCTAssertTrue(diagnostic.label.contains("empty type-2 reply"))
+        shot("06 Sign-in error details")
+        tap(app.buttons["Copy details"])
+        XCTAssertTrue(app.buttons["Copied"].exists)
+        tap(app.buttons["Done"])
+        XCTAssertTrue(diagnostic.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(app.switches["Save password"].firstMatch.value as? String, "1")
+        XCTAssertTrue([password.placeholderValue, "", nil].contains(password.value as? String))
+        input(password, "fixture-only")
+        tap(app.buttons["Sign In"])
+        dismissFixturePasswordPrompt(in: app)
+        relaunchFromDesktop()
+        tap(app.buttons[home])
+        relaunchFromDesktop() // The corrected Keychain password works on the next visit.
         tap(app.buttons["Edit " + home])
         forgetComputer()
         XCTAssertTrue(app.staticTexts["Add your first computer"].exists)

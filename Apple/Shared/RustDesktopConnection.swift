@@ -16,6 +16,7 @@ struct DesktopFrame: Sendable {
 final class RustDesktopConnection: Identifiable {
     enum Update {
         case status(Int, String)
+        case failure(Int, AfarErrorReport)
         case login(peer: String, method: DesktopLoginMethod)
         case frame(DesktopFrame)
     }
@@ -27,6 +28,10 @@ final class RustDesktopConnection: Identifiable {
         deinit { afar_watch_free(pointer) }
     }
     private var handle: Handle?
+
+    var credentialsRejected: Bool {
+        handle.map { afar_desktop_reason($0.pointer) == AFAR_CREDENTIALS_REJECTED } ?? false
+    }
 
     private var decoder: DesktopVideoWorker?
     #if os(iOS)
@@ -119,8 +124,9 @@ final class RustDesktopConnection: Identifiable {
     func observe(_ update: (Update) -> Void) async {
         var previous: Int?
         var detail = [CChar](repeating: 0, count: 512)
+        var diagnostic = [CChar](repeating: 0, count: 1024)
         while !Task.isCancelled, let pointer = handle?.pointer {
-            let status = Int(afar_watch_status(pointer, &detail, detail.count))
+            let status = Int(afar_watch_status_report(pointer, &detail, detail.count, &diagnostic, diagnostic.count))
             if previous != status {
                 let message = detail.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
                 if status == AFAR_CONFIRM_PEER {
@@ -134,6 +140,9 @@ final class RustDesktopConnection: Identifiable {
                         return
                     }
                     update(.login(peer: message, method: method))
+                } else if diagnostic[0] != 0 {
+                    let context = diagnostic.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+                    update(.failure(status, AfarErrorReport(message: message, diagnostic: context)))
                 } else {
                     update(.status(status, message))
                 }

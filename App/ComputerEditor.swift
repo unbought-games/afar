@@ -24,6 +24,8 @@ struct ComputerEditor: View {
     @State private var host: String
     @State private var username: String
     @State private var savesPassword: Bool
+    @State private var password = ""
+    @FocusState private var editingUsername: Bool
     @State private var forgetting = false
     @State private var error: String?
 
@@ -42,6 +44,8 @@ struct ComputerEditor: View {
     private var endpoint: Endpoint? { Endpoint(host) }
     private var account: String { username.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var scopeChanged: Bool { original?.endpoint != endpoint || original?.username != account }
+    private var keepsPassword: Bool { !scopeChanged && original?.savesPassword == true }
+    private var canSave: Bool { endpoint != nil && (!savesPassword || keepsPassword || !password.isEmpty) }
 
     var body: some View {
         if #available(iOS 18, *), widthClass == .regular, typeSize.isAccessibilitySize {
@@ -68,10 +72,10 @@ struct ComputerEditor: View {
                     TextField("Computer address", text: $host, prompt: Text("Hostname or IP address"))
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .keyboardType(.URL).accessibilityLabel("Computer address").accessibilityIdentifier(link ? "review-host" : "host")
-                        .submitLabel(original == nil ? .go : .done)
+                        .submitLabel(link ? .go : .next)
                         .onSubmit {
                             if link, let endpoint { connect(endpoint) }
-                            else if original == nil { save(connectAfterSaving: true) }
+                            else { editingUsername = true }
                         }
                 } header: { Text("Computer address") } footer: {
                     if !host.isEmpty, case let .failure(error) = Endpoint.parse(host) {
@@ -84,18 +88,23 @@ struct ComputerEditor: View {
                 if !link {
                     Section {
                         TextField("Username", text: $username, prompt: Text("Username (optional)"))
+                            .textContentType(.username).focused($editingUsername)
                             .accessibilityLabel("Username, optional").accessibilityIdentifier("Username")
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        if original != nil {
-                            Toggle("Save password", isOn: Binding(get: { !scopeChanged && savesPassword },
-                                                                  set: { savesPassword = $0 }))
-                                .disabled(scopeChanged)
+                        Toggle("Save password", isOn: $savesPassword)
+                        if savesPassword {
+                            SecureField("Password", text: $password,
+                                        prompt: Text(keepsPassword ? "New password (optional)" : "Password"))
+                                .textContentType(.password)
+                                .accessibilityIdentifier("Password")
                         }
                     } header: { Text("Sign-in") } footer: {
-                        if original == nil { Text("You can choose to save your password when you sign in.") }
-                        else if scopeChanged { Text("Sign in again to save a password for these details.") }
-                        else { Text("Turning this off removes this computer’s password from Keychain when you save.") }
+                        if keepsPassword && !savesPassword { Text("Saving will remove the password from this device’s Keychain.") }
+                        else if savesPassword { Text("Afar saves the password in this device’s Keychain.") }
                     }
+                    .onChange(of: endpoint) { resetPasswordForScope() }
+                    .onChange(of: account) { resetPasswordForScope() }
+                    .onChange(of: savesPassword) { if !savesPassword { password = "" } }
                 }
                 if let error { Section { Text(error).foregroundStyle(.red) } }
                 if link {
@@ -106,7 +115,7 @@ struct ComputerEditor: View {
                 } else if original == nil {
                     Section {
                         Button("Save and Connect") { save(connectAfterSaving: true) }
-                            .disabled(endpoint == nil)
+                            .disabled(!canSave)
                     }
                 } else {
                     Section {
@@ -120,7 +129,7 @@ struct ComputerEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 if !link {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") { save() }.disabled(endpoint == nil)
+                        Button("Save") { save() }.disabled(!canSave)
                     }
                 }
             }
@@ -134,12 +143,19 @@ struct ComputerEditor: View {
         }
     }
 
+    private func resetPasswordForScope() {
+        password = ""
+        if original != nil { savesPassword = keepsPassword }
+    }
+
     private func save(connectAfterSaving: Bool = false) {
-        guard let endpoint else { return }
+        guard canSave, let endpoint else { return }
+        let replacement = savesPassword && !password.isEmpty ? password : nil
         let computer = (original ?? SavedComputer(endpoint: endpoint))
-            .edited(name: name, endpoint: endpoint, username: account, savesPassword: savesPassword)
+            .edited(name: name, endpoint: endpoint, username: account,
+                    savesPassword: savesPassword, hasNewPassword: replacement != nil)
         do {
-            try library.save(computer, replacing: original)
+            try library.save(computer, replacing: original, password: replacement)
             dismiss()
             if connectAfterSaving { connect(endpoint) }
         } catch { self.error = error.localizedDescription }

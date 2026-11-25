@@ -33,8 +33,28 @@ private struct RootView: View {
                 DesktopConnectionView(model: session)
                     .id(session.id)
                     .disabled(sheet != nil).accessibilityHidden(sheet != nil)
+            } else if let failure = window.connectionError {
+                NavigationStack {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            Label(library.computer(at: failure.endpoint)?.title ?? failure.endpoint.address,
+                                  systemImage: "desktopcomputer").font(.headline)
+                            ErrorNotice(report: failure.report, title: "Connection failed")
+                            Button("Try Again") { connect(failure.endpoint) }
+                                .buttonStyle(.borderedProminent)
+                        }
+                        .frame(maxWidth: 480, alignment: .leading).padding()
+                        .frame(maxWidth: .infinity)
+                    }
+                    .navigationTitle("Connection").navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { window.connectionError = nil }
+                        }
+                    }
+                }
             } else {
-                ConnectView(failure: window.connectionError, add: { sheet = .add },
+                ConnectView(add: { sheet = .add },
                             edit: { sheet = .edit($0) }, connect: { connect($0.endpoint) })
             }
         }
@@ -78,7 +98,7 @@ private struct RootView: View {
 @MainActor @Observable
 private final class DesktopWindow {
     var session: DesktopConnectionModel?
-    var connectionError: String?
+    var connectionError: (endpoint: Endpoint, report: AfarErrorReport)?
 
     private var retryManually: Endpoint?
 
@@ -92,7 +112,7 @@ private final class DesktopWindow {
             session?.close()
             session = nil
             retryManually = reason == nil ? nil : endpoint
-            connectionError = reason
+            connectionError = reason.map { (endpoint, $0) }
         }
         session = attempt
         attempt.start()

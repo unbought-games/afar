@@ -634,6 +634,7 @@ mod tests {
             host_key: Default::default(),
             state: Mutex::new(State {
                 recovery: Default::default(),
+                diagnostic: None,
                 status: Status::WaitingForScreen,
                 frame: None,
             }),
@@ -730,6 +731,7 @@ mod tests {
             host_key: Default::default(),
             state: std::sync::Mutex::new(State {
                 recovery: Default::default(),
+                diagnostic: None,
                 status: Status::Live,
                 frame: None,
             }),
