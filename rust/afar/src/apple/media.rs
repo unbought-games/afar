@@ -1,5 +1,5 @@
 use super::{
-    AppleDisplay, invalid,
+    AppleDisplay, Geometry, invalid,
     offer::{Offer, answer_geometry},
     records::Records,
     video::{VideoNal, VideoQueue},
@@ -32,6 +32,29 @@ fn crypto(key: &[u8; 46]) -> io::Result<Context> {
 struct ControlWriter {
     records: Records,
     stream: OwnedWriteHalf,
+    pending_size: Option<Geometry>,
+}
+#[derive(Clone)]
+struct Grant {
+    mode: Geometry,
+    round: u64,
+    layout_revision: u64,
+    offer: Arc<Offer>,
+}
+
+// A layout does not prove that the host has switched encoders. Continue admitting
+// the current authenticated stream until the replacement proves its new key.
+struct PendingMedia {
+    grant: Grant,
+    feedback: Context,
+    probe: Context,
+}
+
+fn automatic_updates((width, height): (u16, u16)) -> Vec<u8> {
+    let mut message = vec![9, 0, 0, 1, 255, 255, 255, 255, 0, 0, 0, 0];
+    message.extend(width.to_be_bytes());
+    message.extend(height.to_be_bytes());
+    message
 }
 impl ControlWriter {
     async fn send(&mut self, body: &[u8]) -> io::Result<()> {
@@ -62,18 +85,22 @@ pub struct VideoSession {
     feedback: Context,
     writer: Arc<Mutex<ControlWriter>>,
     reader: Option<JoinHandle<io::Result<()>>>,
-    geometry: tokio::sync::watch::Receiver<(u16, u16)>,
+    grants: tokio::sync::watch::Receiver<Grant>,
+    active: Grant,
+    input_pixels: Option<(u16, u16)>,
+    panel: Geometry,
+    pending: Option<PendingMedia>,
     video: VideoQueue,
     last_refresh: Option<Instant>,
     ssrc: u32,
     next_report: Instant,
-    last_video: Instant,
+    video_deadline: Instant,
 
     control: bool,
 }
 impl AppleDisplay {
     pub async fn start_video(mut self) -> io::Result<VideoSession> {
-        let offer = Offer::new(self.width, self.height)?;
+        let offer = Arc::new(Offer::new(self.mode.backing.0, self.mode.backing.1)?);
         let remote = self.socket.peer_addr()?;
         let mut local = self.socket.local_addr()?;
         local.set_port(remote.port());
@@ -111,24 +138,38 @@ impl AppleDisplay {
         // Arm TCP metadata without pulling a full Raw desktop alongside video.
         let request = [3, 0, 0, 0, 0, 0, 0, 1, 0, 1];
         self.tx.send(&mut self.socket, &request).await?;
-        let mut auto = vec![9, 0, 0, 1, 255, 255, 255, 255, 0, 0, 0, 0];
-        auto.extend(self.width.to_be_bytes());
-        auto.extend(self.height.to_be_bytes());
+        let auto = automatic_updates(self.mode.logical);
         self.tx.send(&mut self.socket, &auto).await?;
         self.tx.send(&mut self.socket, &offer.message).await?;
         let (mut reader, writer) = self.socket.into_split();
         let writer = Arc::new(Mutex::new(ControlWriter {
             stream: writer,
             records: self.tx,
+            pending_size: None,
         }));
         let control_writer = writer.clone();
         let mut rx = self.rx;
-        let (geometry_tx, geometry) = tokio::sync::watch::channel((self.width, self.height));
+        let active = Grant {
+            mode: self.mode,
+            round: 1,
+            layout_revision: 0,
+            offer: offer.clone(),
+        };
+        let (updates, grants) = tokio::sync::watch::channel(active.clone());
+        let mut grant = active.clone();
+        let mut has_apple_layout = false;
         let reader = tokio::spawn(async move {
             loop {
                 let record = rx.receive(&mut reader).await?;
-                if let Some(mode) = answer_geometry(&record)? {
-                    geometry_tx.send_replace(mode);
+                // The media answer is also used by hosts without a recognized layout.
+                // Once a layout arrives, an older answer cannot replace its geometry.
+                if grant.layout_revision == 0
+                    && let Some(backing) = answer_geometry(&record)?
+                    && backing != grant.mode.backing
+                {
+                    grant.mode.logical = backing;
+                    grant.mode.backing = backing;
+                    updates.send_replace(grant.clone());
                 }
                 if record.len() >= 16 && record[..4] == [0, 0, 0, 1] {
                     match i32::from_be_bytes(record[12..16].try_into().unwrap()) {
@@ -140,11 +181,47 @@ impl AppleDisplay {
                             rx.rotate(&record[20..])?;
                             out.records.rotate(&record[20..])?;
                         }
+                        -223 if record.len() == 16 && !has_apple_layout => {
+                            let w = u16::from_be_bytes([record[8], record[9]]);
+                            let h = u16::from_be_bytes([record[10], record[11]]);
+                            if Geometry::new((w, h), (w, h)).is_some() {
+                                let mut out = control_writer.lock().await;
+                                grant.layout_revision += 1;
+                                if let Some(preferred) = out.pending_size.take() {
+                                    let backing = if preferred.logical == (w, h) {
+                                        preferred.backing
+                                    } else {
+                                        (w, h)
+                                    };
+                                    let next = Arc::new(Offer::new(backing.0, backing.1)?);
+                                    out.send(&next.message).await?;
+                                    grant.offer = next;
+                                    grant.round += 1;
+                                    grant.mode.backing = backing;
+                                }
+                                grant.mode.logical = (w, h);
+                                updates.send_replace(grant.clone());
+                            }
+                        }
                         0x451 => {
                             // macOS drops automatic updates across a login-window
                             // handoff, including when the display stays the same size.
                             let mut out = control_writer.lock().await;
-                            out.send(&auto).await?;
+                            if let Some(mode) = Geometry::layout(&record) {
+                                has_apple_layout = true;
+                                out.pending_size = None;
+                                grant.layout_revision += 1;
+                                if self.adaptive && mode.backing != grant.mode.backing {
+                                    let next =
+                                        Arc::new(Offer::new(mode.backing.0, mode.backing.1)?);
+                                    out.send(&next.message).await?;
+                                    grant.offer = next;
+                                    grant.round += 1;
+                                }
+                                grant.mode = mode;
+                                updates.send_replace(grant.clone());
+                            }
+                            out.send(&automatic_updates(grant.mode.logical)).await?;
                             out.send(&request).await?;
                         }
                         _ => {}
@@ -158,16 +235,20 @@ impl AppleDisplay {
             stats: VideoStats::default(),
             _audio: audio,
             receivers: HashMap::new(),
-            receiver_key: offer.receiver,
+            receiver_key: offer.receiver.clone(),
             feedback: crypto(&offer.sender)?,
             writer,
             reader: Some(reader),
-            geometry,
+            grants,
+            active,
+            input_pixels: None,
+            panel: self.mode,
+            pending: None,
             video: VideoQueue::default(),
             last_refresh: None,
             ssrc: offer.video_ssrc,
             next_report: Instant::now(),
-            last_video: Instant::now(),
+            video_deadline: Instant::now() + Duration::from_secs(15),
 
             control: self.control,
         })
@@ -178,28 +259,79 @@ impl VideoSession {
         self.stats
     }
     pub fn dimensions(&self) -> (u16, u16) {
-        *self.geometry.borrow()
+        self.active.mode.backing
     }
-    // The first RTCP report can reach the Mac before AVConference binds its
-    // UDP port. The OS can deliver that ICMP refusal on the next send or recv.
-    // Keep waiting under the existing first-video deadline in that case.
-    fn startup_datagram<T>(&self, result: io::Result<T>) -> io::Result<Option<T>> {
+    pub(crate) fn await_late_resize(&mut self) {
+        self.video_deadline = Instant::now() + Duration::from_secs(15);
+        self.request_refresh();
+    }
+
+    pub(crate) fn request_refresh(&mut self) {
+        self.video.request_refresh = true;
+    }
+    pub(crate) fn geometry(&self) -> Geometry {
+        self.active.mode
+    }
+
+    pub(crate) fn round(&self) -> u64 {
+        self.active.round
+    }
+
+    pub(crate) fn set_input_pixels(&mut self, size: (u16, u16)) {
+        self.input_pixels = Some(size);
+    }
+
+    pub(crate) fn layout_revision(&self) -> u64 {
+        self.active.layout_revision
+    }
+
+    pub(crate) async fn resize(&self, mode: Geometry) -> io::Result<u64> {
+        let mut out = self.writer.lock().await;
+        let revision = self.grants.borrow().layout_revision;
+        out.send(&mode.descriptor(Some(self.panel))).await?;
+        out.pending_size = Some(mode);
+        Ok(revision)
+    }
+
+    fn sync_grant(&mut self) -> io::Result<()> {
+        let grant = self.grants.borrow_and_update().clone();
+        if grant.round == self.active.round {
+            self.active = grant;
+        } else if let Some(pending) = &mut self.pending
+            && pending.grant.round == grant.round
+        {
+            pending.grant = grant;
+        } else {
+            // Some hosts keep sending the previous canvas after a layout grant.
+            // Map its next coherent frame to the new desktop coordinate space.
+            self.active.mode.logical = grant.mode.logical;
+            self.video.request_refresh = true;
+            self.pending = Some(PendingMedia {
+                feedback: crypto(&grant.offer.sender)?,
+                probe: crypto(&grant.offer.receiver)?,
+                grant,
+            });
+            self.next_report = Instant::now();
+        }
+        Ok(())
+    }
+    // During startup and in-place encoder restarts, the Mac temporarily unbinds
+    // its UDP port. TCP still owns the session. Keep the existing media deadline.
+    fn media_datagram<T>(result: io::Result<T>) -> io::Result<Option<T>> {
         match result {
-            Err(e)
-                if self.stats.authenticated_packets == 0
-                    && e.kind() == io::ErrorKind::ConnectionRefused =>
-            {
-                Ok(None)
-            }
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => Ok(None),
             result => result.map(Some),
         }
     }
     pub async fn next_nal(&mut self) -> io::Result<VideoNal> {
-        let expiry = self.last_video + Duration::from_secs(15);
+        let expiry = self.video_deadline;
         loop {
+            if self.grants.has_changed().unwrap_or(false) {
+                self.sync_grant()?;
+            }
             if let Some(nal) = self.video.take(Instant::now())? {
                 if (nal.bytes[0] >> 1) & 63 <= 31 {
-                    self.last_video = Instant::now();
+                    self.video_deadline = Instant::now() + Duration::from_secs(15);
                 }
                 return Ok(nal);
             }
@@ -210,7 +342,7 @@ impl VideoSession {
                 return Err(invalid("Mac closed the protected control channel."));
             }
             let now = Instant::now();
-            if now.duration_since(self.last_video) >= Duration::from_secs(5) {
+            if now + Duration::from_secs(10) >= expiry {
                 self.video.request_refresh = true;
             }
             if now >= expiry {
@@ -227,7 +359,7 @@ impl VideoSession {
                 let mut fir = vec![0x80, 192, 0, 1];
                 fir.extend(self.ssrc.to_be_bytes());
                 let encrypted = self.feedback.encrypt_rtcp(&fir).map_err(io::Error::other)?;
-                self.startup_datagram(self.udp.send(&encrypted).await)?;
+                Self::media_datagram(self.udp.send(&encrypted).await)?;
                 self.video.request_refresh = false;
                 self.last_refresh = Some(now);
                 self.stats.refresh_requests += 1;
@@ -239,7 +371,15 @@ impl VideoSession {
                     .feedback
                     .encrypt_rtcp(&report)
                     .map_err(io::Error::other)?;
-                self.startup_datagram(self.udp.send(&enc).await)?;
+                Self::media_datagram(self.udp.send(&enc).await)?;
+                if let Some(pending) = &mut self.pending {
+                    report[4..].copy_from_slice(&pending.grant.offer.video_ssrc.to_be_bytes());
+                    let next = pending
+                        .feedback
+                        .encrypt_rtcp(&report)
+                        .map_err(io::Error::other)?;
+                    Self::media_datagram(self.udp.send(&next).await)?;
+                }
                 self.next_report = now + Duration::from_secs(1);
             }
             let Ok(size) = time::timeout_at(
@@ -252,7 +392,7 @@ impl VideoSession {
             else {
                 continue;
             };
-            let Some(size) = self.startup_datagram(size)? else {
+            let Some(size) = Self::media_datagram(size)? else {
                 continue;
             };
             self.stats.received_datagrams += 1;
@@ -262,7 +402,22 @@ impl VideoSession {
             }
             self.stats.video_packets += 1;
             let source = u32::from_be_bytes(wire[8..12].try_into().unwrap());
-            let authenticated = if let Some(receiver) = self.receivers.get_mut(&source) {
+            let replacement = self
+                .pending
+                .as_mut()
+                .and_then(|next| next.probe.decrypt_rtp(wire).ok());
+            let authenticated = if let Some(packet) = replacement {
+                let next = self.pending.take().unwrap();
+                self.receiver_key = next.grant.offer.receiver.clone();
+                self.receivers.clear();
+                self.receivers.insert(source, next.probe);
+                self.feedback = next.feedback;
+                self.ssrc = next.grant.offer.video_ssrc;
+                self.active = next.grant;
+                self.video = VideoQueue::default();
+                self.video.request_refresh = true;
+                packet
+            } else if let Some(receiver) = self.receivers.get_mut(&source) {
                 let Ok(data) = receiver.decrypt_rtp(wire) else {
                     continue;
                 };
@@ -287,11 +442,19 @@ impl VideoSession {
         if !self.control {
             return Err(invalid("View-only session."));
         }
-        let (width, height) = self.dimensions();
         let mut writer = self.writer.lock().await;
-        let msg = writer
-            .records
-            .pointer(x.min(width - 1), y.min(height - 1), buttons);
+        let grant = self.grants.borrow().clone();
+        // A release must reach the host even if a grant races the user lifting
+        // a finger. Other gestures wait for the renderer to catch up.
+        if buttons != 0 && self.active.mode.logical != grant.mode.logical {
+            return Ok(());
+        }
+        let space = Geometry {
+            backing: self.input_pixels.unwrap_or(grant.mode.backing),
+            ..grant.mode
+        };
+        let (x, y) = space.desktop_point(x, y);
+        let msg = writer.records.pointer(x, y, buttons);
         writer.send(&msg).await
     }
     pub async fn key(&mut self, keysym: u32, down: bool) -> io::Result<()> {

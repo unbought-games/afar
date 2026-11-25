@@ -4,12 +4,16 @@ import UIKit
 struct RemoteScreen: UIViewRepresentable {
     let session: DesktopSession
     let showsKeyboard: Bool
+    let toolbarHeight: CGFloat
+    let isRendering: Bool
 
     func makeUIView(context: Context) -> RemoteScreenView {
         RemoteScreenView(session: session)
     }
 
     func updateUIView(_ view: RemoteScreenView, context: Context) {
+        view.isRendering = isRendering
+        view.toolbarHeight = toolbarHeight
         if showsKeyboard {
             view.becomeFirstResponder()
         } else {
@@ -37,6 +41,9 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         self.session = session
         super.init(frame: .zero)
 
+        registerForTraitChanges([UITraitDisplayScale.self]) { (view: RemoteScreenView, _: UITraitCollection) in
+            view.setNeedsLayout()
+        }
         backgroundColor = .black
         clipsToBounds = true
         isMultipleTouchEnabled = true
@@ -92,14 +99,38 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     // MARK: Rendering
 
+    var isRendering = false {
+        didSet { if oldValue != isRendering { updateDisplayLink() } }
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        setNeedsLayout()
+        updateDisplayLink()
+    }
+
+    private func updateDisplayLink() {
         displayLink?.invalidate()
         displayLink = nil
-        guard window != nil else { return }
+        guard isRendering, window != nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(render))
         link.add(to: .main, forMode: .common)
         displayLink = link
+    }
+
+    var toolbarHeight: CGFloat = 0 {
+        didSet { if oldValue != toolbarHeight { setNeedsLayout() } }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let window, toolbarHeight > 0, bounds.height > 0 else { return }
+        // This canvas fills the app window from its actual top to the key bar.
+        // UIKit can shorten its local bounds while a docked keyboard animates.
+        // Restore that occluded portion for the remote preference only.
+        let top = convert(bounds, to: window).minY
+        let height = window.safeAreaLayoutGuide.layoutFrame.maxY - toolbarHeight - top
+        session.layout(size: CGSize(width: bounds.width, height: height), scale: traitCollection.displayScale)
     }
 
     private var viewport: Viewport {
@@ -121,8 +152,11 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
-        if let frame = session.takeFrame() {
+        if let frame = session.frame, (imageLayer.contents as AnyObject?) !== frame {
             imageLayer.contents = frame
+            if accessibilityValue != "\(frame.width) × \(frame.height)" {
+                accessibilityValue = "\(frame.width) × \(frame.height)"
+            }
             if accessibilityLabel == nil {
                 accessibilityLabel = "Remote desktop"
                 isAccessibilityElement = true

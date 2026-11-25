@@ -23,8 +23,11 @@ pub(super) async fn identify(socket: &mut TcpStream) -> io::Result<(RsaPublicKey
 pub(super) async fn identify_offered(
     socket: &mut TcpStream,
 ) -> io::Result<(RsaPublicKey, [u8; 32])> {
-    socket.write_u8(33).await?;
-    envelope(socket, 0, &[], 0).await?;
+    // This Mac can return to method selection if the type byte arrives
+    // without its RSA key query. Submit the complete preface in one write.
+    let mut query = vec![33];
+    query.extend(envelope(0, &[], 0));
+    socket.write_all(&query).await?;
     let key_response = packet(socket).await?;
     let mut fields = key_response.as_slice();
     if take(&mut fields, 4)? != [0, 1, 0, 0] {
@@ -42,12 +45,7 @@ pub(super) async fn identify_offered(
     Ok((key, Sha256::digest(der).into()))
 }
 
-async fn envelope(
-    socket: &mut TcpStream,
-    kind: u16,
-    data: &[u8],
-    meaningful: u16,
-) -> io::Result<()> {
+fn envelope(kind: u16, data: &[u8], meaningful: u16) -> Vec<u8> {
     let mut msg = Vec::with_capacity(14 + data.len());
     msg.extend(((10 + data.len()) as u32).to_be_bytes());
     msg.extend(256u16.to_be_bytes());
@@ -55,7 +53,7 @@ async fn envelope(
     msg.extend(kind.to_be_bytes());
     msg.extend(meaningful.to_be_bytes());
     msg.extend(data);
-    socket.write_all(&msg).await
+    msg
 }
 async fn packet(socket: &mut TcpStream) -> io::Result<Vec<u8>> {
     let len = socket.read_u32().await? as usize;
@@ -115,7 +113,7 @@ pub(super) async fn sign_in(
         .encrypt(&mut rand::rngs::OsRng, Pkcs1v15Encrypt, &identity)
         .map_err(|_| invalid("Could not encrypt the account name."))?;
     encrypted.resize(640, 0);
-    envelope(socket, 2, &encrypted, 256).await?;
+    socket.write_all(&envelope(2, &encrypted, 256)).await?;
     let challenge = packet(socket).await?;
     let mut p = sasl_payload(&challenge)?;
     let group = G4096::generator();
@@ -190,7 +188,7 @@ pub(super) async fn sign_in(
     body.extend(response);
     let used = body.len() as u16;
     body.resize(body.len() + 384, 0);
-    envelope(socket, 2, &body, used).await?;
+    socket.write_all(&envelope(2, &body, used)).await?;
     let verified = packet(socket).await?;
     let mut p = sasl_payload(&verified)?;
     let server_proof = field8(&mut p)?;

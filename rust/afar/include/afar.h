@@ -21,6 +21,7 @@ enum { AFAR_CONNECTING, AFAR_CONFIRM_PEER, AFAR_AUTHENTICATING, AFAR_WAITING_FRA
 typedef struct { uint16_t width, height; uint8_t *pixels; size_t length; } AfarFrame;
 // Connect using the system network route and negotiate an interactive desktop.
 AfarWatch *afar_desktop_connect(const char *host, uint16_t port);
+void afar_desktop_prefer_size(const AfarWatch *, uint16_t width, uint16_t height, uint16_t backing_width, uint16_t backing_height);
 bool afar_desktop_uses_video(const AfarWatch *);
 AfarWatch *afar_watch_start(const char *host, uint16_t port);
 int32_t afar_watch_status(const AfarWatch *, char *detail, size_t capacity);
@@ -54,6 +55,10 @@ uint32_t afar_text_keysym(uint32_t scalar);
 
 AfarWatch *afar_desktop_start_high_performance(const char *host, uint16_t port, bool control);
 typedef struct { uint16_t width, height; uint8_t *bytes; size_t len; uint32_t source, time; uint16_t order; bool end; } AfarNal;
+typedef struct { AfarNal nal; uint64_t generation; bool single_image; } AfarVideoUnit;
+AfarVideoUnit afar_video_take_unit(AfarWatch *);
 AfarNal afar_video_take_nal(AfarWatch *);
 void afar_video_free_nal(AfarNal);
+void afar_video_refresh(AfarWatch *);
 void afar_video_presented(AfarWatch *);
+bool afar_video_presented_frame(AfarWatch *, uint64_t round, uint16_t width, uint16_t height, uint16_t decoded_width, uint16_t decoded_height);

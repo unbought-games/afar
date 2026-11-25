@@ -535,6 +535,7 @@ mod tests {
 
         let shared = Arc::new(Shared {
             video: Default::default(),
+            preference: Default::default(),
             host_key: Default::default(),
             state: Mutex::new(State {
                 status: Status::WaitingForScreen,
@@ -598,6 +599,7 @@ mod tests {
         use super::super::{State, Status, WatchSession, input::Queue};
         let shared = Arc::new(Shared {
             video: Default::default(),
+            preference: Default::default(),
             host_key: Default::default(),
             state: std::sync::Mutex::new(State {
                 status: Status::Live,

@@ -7,6 +7,7 @@ targetTemplates:
           - $(SRCROOT)/scripts/build-rust-apple.sh
           - $(SRCROOT)/rust/afar/Cargo.toml
           - $(SRCROOT)/rust/afar/Cargo.lock
+          - $(SRCROOT)/rust/afar/src/apple/display.rs
           - $(SRCROOT)/rust/afar/src/apple/auth.rs
           - $(SRCROOT)/rust/afar/src/apple/media.rs
           - $(SRCROOT)/rust/afar/src/apple/mod.rs

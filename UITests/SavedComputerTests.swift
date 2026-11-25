@@ -35,7 +35,7 @@ final class SavedComputerTests: XCTestCase {
     }
 
     private func desktop() {
-        XCTAssertTrue(app.buttons["Hotkeys"].waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(app.descendants(matching: .any)["Remote desktop"].waitForExistence(timeout: 20), app.debugDescription)
     }
 
     private func relaunchFromDesktop() {

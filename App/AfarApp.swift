@@ -15,9 +15,7 @@ struct AfarApp: App {
 private struct RootView: View {
     @EnvironmentObject private var library: ComputerLibrary
     @Environment(\.scenePhase) private var phase
-    @State private var session: ConnectionRequest?
-    @State private var connectionError: String?
-    @State private var retryManually: Endpoint?
+    @State private var window = DesktopWindow()
     @State private var launching: Bool
     @State private var sheet: ComputerSheet?
 
@@ -31,17 +29,12 @@ private struct RootView: View {
         ZStack {
             if launching {
                 LaunchView(palette: AppIcon.current.palette) { launching = false }
-            } else if let session {
-                DesktopConnectionView(request: session) { reason in
-                    guard self.session?.id == session.id else { return }
-                    self.session = nil
-                    retryManually = reason == nil ? nil : session.endpoint
-                    connectionError = reason
-                }
-                .id(session.id)
-                .disabled(sheet != nil).accessibilityHidden(sheet != nil)
+            } else if let session = window.session {
+                DesktopConnectionView(model: session)
+                    .id(session.id)
+                    .disabled(sheet != nil).accessibilityHidden(sheet != nil)
             } else {
-                ConnectView(failure: connectionError, add: { sheet = .add },
+                ConnectView(failure: window.connectionError, add: { sheet = .add },
                             edit: { sheet = .edit($0) }, connect: { connect($0.endpoint) })
             }
         }
@@ -55,7 +48,7 @@ private struct RootView: View {
             case .add: ComputerEditor(connect: connect)
             case .edit(let computer): ComputerEditor(original: computer, connect: connect)
             case .review(_, .success(let endpoint)):
-                ComputerEditor(destination: endpoint, replacingSession: session != nil) { destination in
+                ComputerEditor(destination: endpoint, replacingSession: window.session != nil) { destination in
                     guard sheet?.id == route.id else { return }
                     sheet = nil
                     connect(destination)
@@ -78,8 +71,30 @@ private struct RootView: View {
     }
 
     private func connect(_ endpoint: Endpoint) {
+        window.connect(to: endpoint, library: library)
+    }
+}
+
+@MainActor @Observable
+private final class DesktopWindow {
+    var session: DesktopConnectionModel?
+    var connectionError: String?
+
+    private var retryManually: Endpoint?
+
+    func connect(to endpoint: Endpoint, library: ComputerLibrary) {
+        session?.close()
         connectionError = nil
-        session = ConnectionRequest(endpoint: endpoint, saved: library.computer(at: endpoint),
-                                    automaticLogin: retryManually != endpoint)
+        let id = UUID()
+        let attempt = DesktopConnectionModel(id: id, endpoint: endpoint, library: library,
+                                             automaticLogin: retryManually != endpoint) { [weak self] reason in
+            guard let self, session?.id == id else { return }
+            session?.close()
+            session = nil
+            retryManually = reason == nil ? nil : endpoint
+            connectionError = reason
+        }
+        session = attempt
+        attempt.start()
     }
 }

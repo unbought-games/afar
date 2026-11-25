@@ -26,10 +26,83 @@ final class DesktopConnectionTests: XCTestCase {
         add(proof)
     }
 
-    func testHighPerformanceOnSelectedMac() throws {
+    func testAdaptiveDisplayContinuity() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let port = env["AFAR_ADAPTIVE_PORT"] else { throw XCTSkip("Requires the instrumented display peer.") }
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launch()
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://127.0.0.1:\(port)")))
+        let connect = app.buttons["review-connect"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 10))
+        connect.tap()
+        // Each fixture launch generates a new identity, including on repeat runs
+        // against the same saved address. Verify its new key before replacing it.
+        if let pin = env["AFAR_ADAPTIVE_PIN"], !app.navigationBars["Sign in"].waitForExistence(timeout: 3),
+           app.staticTexts["Host key changed"].waitForExistence(timeout: 3) {
+            let key = app.descendants(matching: .any)["New key"].firstMatch
+            guard key.value as? String == "SHA-256 " + pin else { return XCTFail("Unexpected fixture identity") }
+            app.buttons["Replace Trusted Key…"].tap()
+            app.buttons["Replace Key"].tap()
+        }
+        XCTAssertTrue(app.navigationBars["Sign in"].waitForExistence(timeout: 12))
+        try signIn(app, env: ["VNC_E2E_ARD_USERNAME": "afar", "VNC_E2E_ARD_PASSWORD": "fixture-only"])
+        let screen = app.descendants(matching: .any)["Remote desktop"]
+        XCTAssertTrue(screen.waitForExistence(timeout: 25))
+        dismissFixturePasswordPrompt(in: app)
+        let portrait = try XCTUnwrap(screen.value as? String)
+        let show = app.buttons["Show Keyboard"]
+        // Password AutoFill can finish dismissing after the desktop appears.
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: show)
+        await fulfillment(of: [ready], timeout: 8)
+        show.tap()
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(screen.value as? String, portrait, "Keyboard changed the remote layout")
+        app.buttons["Hide Keyboard"].tap()
+        let rotations: [UIDeviceOrientation] = env["AFAR_EXTERNAL_ROTATION"] == "1" ? [] : [.landscapeLeft, .portrait]
+        for orientation in rotations {
+            XCUIDevice.shared.orientation = orientation
+            if env["AFAR_IGNORE_RESIZE"] == "1" {
+                try await Task.sleep(for: .seconds(1))
+                XCTAssertEqual(screen.value as? String, portrait)
+            } else {
+                let predicate = NSPredicate(format: orientation == .portrait ? "value == %@" : "value != %@ AND value != nil", portrait)
+                let granted = XCTNSPredicateExpectation(predicate: predicate, object: screen)
+                await fulfillment(of: [granted], timeout: env["AFAR_PAUSED_ENCODER"] == "1" ? 35 : 15)
+            }
+        }
+        if env["AFAR_IPAD_WINDOW"] == "1" {
+            let window = app.windows.firstMatch
+            let full = window.frame
+            let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 0.995, dy: 0.995))
+            let smaller = window.coordinate(withNormalizedOffset: CGVector(dx: 0.68, dy: 0.66))
+            corner.press(forDuration: 0.15, thenDragTo: smaller)
+            try await Task.sleep(for: .seconds(3))
+            XCTAssertLessThan(window.frame.width, full.width - 40, "Expected a resized iPad app window")
+            print("iPad window \(full.size) to \(window.frame.size), decoded \(String(describing: screen.value))")
+        }
+        // A host-side driver can move the frontmost app between displays or
+        // resize its window here. This press marks the start of that sequence.
+        if let seconds = env["AFAR_RESIZE_WINDOW_SECONDS"].flatMap(Int.init) {
+            screen.tap()
+            try await Task.sleep(for: .seconds(seconds))
+        }
+        let left = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
+        let right = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
+        for _ in 0..<3 { left.press(forDuration: 0.05, thenDragTo: right) }
+        screen.tap()
+        try await waitForColor(0x22bb55, on: screen, minimumMatches: 180)
+        XCTAssertFalse(app.navigationBars["Sign in"].exists)
+        XCTAssertFalse(app.buttons["Add Computer"].exists)
+        app.buttons["Hotkeys"].tap()
+        app.buttons["Disconnect"].tap()
+    }
+
+    func testHighPerformanceOnSelectedMac() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let host = env["AFAR_MEDIA_HOST"], let peer = env["AFAR_MEDIA_PEER"], let pin = env["AFAR_MEDIA_PIN"],
               let username = env["AFAR_MEDIA_USERNAME"] else { throw XCTSkip("Requires a selected Mac and its saved account.") }
+        XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launch()
         app.terminate()
@@ -76,6 +149,20 @@ final class DesktopConnectionTests: XCTestCase {
         login.tap()
         let desktop = app.descendants(matching: .any)["Remote desktop"]
         guard desktop.waitForExistence(timeout: 40) else { return XCTFail("Expected a decoded frame from the selected Mac") }
+        if env["AFAR_MEDIA_ROTATE"] == "1" {
+            let original = try XCTUnwrap(desktop.value as? String)
+            for orientation: UIDeviceOrientation in [.portrait, .landscapeLeft, .portrait] {
+                XCUIDevice.shared.orientation = orientation
+                if env["AFAR_EXPECT_LIVE_RESIZE"] == "1" {
+                    let predicate = NSPredicate(format: orientation == .portrait ? "value == %@" : "value != %@ AND value != nil", original)
+                    await fulfillment(of: [XCTNSPredicateExpectation(predicate: predicate, object: desktop)], timeout: 20)
+                } else {
+                    try await Task.sleep(for: .seconds(4))
+                }
+                guard desktop.exists else { return XCTFail("Lost the Mac during rotation") }
+                print("Mac decoded canvas \(String(describing: desktop.value)) after \(orientation.rawValue)")
+            }
+        }
         if env["AFAR_MEDIA_MOVE_POINTER"] == "1" {
             #if targetEnvironment(simulator)
             dismissFixturePasswordPrompt(in: app)
@@ -83,6 +170,8 @@ final class DesktopConnectionTests: XCTestCase {
             desktop.swipeRight()
             desktop.swipeLeft()
         }
+        app.buttons["Hotkeys"].tap()
+        app.buttons["Disconnect"].tap()
     }
 
     func testRustMacLoginAndIncrementalScreen() async throws {
@@ -279,7 +368,7 @@ final class DesktopConnectionTests: XCTestCase {
         app.buttons["Sign In"].tap()
     }
 
-    private func waitForColor(_ rgb: Int, on surface: XCUIElement) async throws {
+    private func waitForColor(_ rgb: Int, on surface: XCUIElement, minimumMatches: Int = 15) async throws {
         let expected = [rgb >> 16, (rgb >> 8) & 255, rgb & 255]
         let deadline = ContinuousClock.now + .seconds(8)
         repeat {
@@ -294,7 +383,7 @@ final class DesktopConnectionTests: XCTestCase {
                 let matches = (0..<256).filter { pixel in
                     (0..<3).allSatisfy { abs(Int(bytes[4 * pixel + $0]) - expected[$0]) < 28 }
                 }
-                if matches.count > 15 { return }
+                if matches.count > minimumMatches { return }
             }
             try await Task.sleep(for: .milliseconds(200))
         } while ContinuousClock.now < deadline

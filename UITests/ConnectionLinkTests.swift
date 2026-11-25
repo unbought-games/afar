@@ -94,7 +94,13 @@ func dismissFixturePasswordPrompt(in app: XCUIApplication) {
         for owner in owners where owner.state != .notRunning {
             let dismiss = owner.buttons["Not Now"]
             guard dismiss.exists && dismiss.isHittable else { continue }
-            dismiss.tap()
+            // Tapping the transient SafariViewService element directly can
+            // activate Safari after the system sheet has already disappeared.
+            let frame = dismiss.frame
+            guard !frame.isEmpty else { continue }
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            origin.withOffset(CGVector(dx: frame.midX - app.frame.minX,
+                                       dy: frame.midY - app.frame.minY)).tap()
             // A tap during the sheet animation can leave the dialog on screen.
             if dismiss.waitForNonExistence(timeout: 1) { return }
         }

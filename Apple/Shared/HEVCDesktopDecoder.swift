@@ -15,29 +15,21 @@ final class HEVCDesktopDecoder {
     private var baseSource: UInt32?
     private var strips = [UInt32: CIImage]()
     private let compositor = CIContext(options: [.cacheIntermediates: false])
-    private var canvas: CGSize
+    private let canvas: CGSize
 
-    init(width: Int = 1280, height: Int = 720) {
+    init(width: Int, height: Int) {
         canvas = CGSize(width: width, height: height)
     }
     private var waitingForSync = true
 
-
-    func configureCanvas(width: UInt16, height: UInt16) {
-        let next = CGSize(width: Int(width), height: Int(height))
-        guard next != canvas else { return }
-        canvas = next
-        strips.removeAll()
-        baseSource = nil
-        waitingForSync = true
-    }
+    enum Recovery: Error { case needsSyncPicture }
 
     struct Failure: LocalizedError {
         let message: String
         var errorDescription: String? { message }
     }
 
-    func consume(_ nal: Data, source: UInt32, time: UInt32, last: Bool) throws -> CGImage? {
+    func consume(_ nal: Data, source: UInt32, time: UInt32, last: Bool, singleImage: Bool) throws -> CGImage? {
         guard nal.count >= 2 else { throw Failure(message: "Truncated Mac video unit.") }
         let kind = (nal[0] >> 1) & 63
         if (32...34).contains(kind) {
@@ -100,7 +92,7 @@ final class HEVCDesktopDecoder {
         let result = output.withLock { $0 }
         try check(result.status)
         guard let image = result.image else { return nil }
-        if image.width == Int(canvas.width), image.height == Int(canvas.height) { return image }
+        if singleImage || (image.width == Int(canvas.width) && image.height == Int(canvas.height)) { return image }
         guard let baseSource else { return nil }
         let slot = source &- baseSource
         let rows = (Int(canvas.height) + 3) / 4
@@ -139,6 +131,7 @@ final class HEVCDesktopDecoder {
     }
 
     private func check(_ status: OSStatus) throws {
+        if status == kVTVideoDecoderBadDataErr || status == kVTInvalidSessionErr { throw Recovery.needsSyncPicture }
         if status != noErr { throw Failure(message: "VideoToolbox could not decode the Mac display (\(status)).") }
     }
 

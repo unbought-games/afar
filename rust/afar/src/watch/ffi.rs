@@ -12,6 +12,16 @@ unsafe extern "C" fn afar_desktop_connect(host: *const c_char, port: u16) -> *mu
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn afar_desktop_prefer_size(handle: &WatchSession, w: u16, h: u16, bw: u16, bh: u16) {
+    if bw <= 2880
+        && bh <= 2880
+        && let Some(mode) = crate::apple::Geometry::new((w, h), (bw, bh))
+    {
+        *handle.shared.preference.lock().unwrap() = Some(mode);
+    }
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn afar_desktop_uses_video(handle: &WatchSession) -> bool {
     handle.shared.host_key.lock().unwrap().is_some()
 }
@@ -250,6 +260,7 @@ extern "C" fn afar_text_keysym(scalar: u32) -> u32 {
 }
 
 #[repr(C)]
+#[derive(Default)]
 struct AfarNal {
     width: u16,
     height: u16,
@@ -260,32 +271,41 @@ struct AfarNal {
     order: u16,
     end: bool,
 }
+
+#[repr(C)]
+#[derive(Default)]
+struct AfarVideoUnit {
+    nal: AfarNal,
+    generation: u64,
+    single_image: bool,
+}
+
 #[unsafe(no_mangle)]
-extern "C" fn afar_video_take_nal(session: &WatchSession) -> AfarNal {
-    if let Some((n, (width, height))) = session.shared.video.lock().unwrap().take() {
-        let len = n.bytes.len();
-        AfarNal {
+extern "C" fn afar_video_take_unit(session: &WatchSession) -> AfarVideoUnit {
+    let Some((n, (generation, (width, height)))) = session.shared.video.lock().unwrap().take()
+    else {
+        return AfarVideoUnit::default();
+    };
+    let len = n.bytes.len();
+    AfarVideoUnit {
+        generation,
+        single_image: n.single_image,
+        nal: AfarNal {
             width,
             height,
-            bytes: Box::into_raw(n.bytes.into_boxed_slice()).cast(),
             len,
+            bytes: Box::into_raw(n.bytes.into_boxed_slice()).cast(),
             source: n.ssrc,
             time: n.timestamp,
             order: n.order,
             end: n.end_of_picture,
-        }
-    } else {
-        AfarNal {
-            width: 0,
-            height: 0,
-            bytes: ptr::null_mut(),
-            len: 0,
-            source: 0,
-            time: 0,
-            order: 0,
-            end: false,
-        }
+        },
     }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn afar_video_take_nal(session: &WatchSession) -> AfarNal {
+    afar_video_take_unit(session).nal
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn afar_video_free_nal(n: AfarNal) {
@@ -294,9 +314,39 @@ unsafe extern "C" fn afar_video_free_nal(n: AfarNal) {
     }
 }
 #[unsafe(no_mangle)]
-extern "C" fn afar_video_presented(session: &WatchSession) {
+extern "C" fn afar_video_refresh(session: &WatchSession) {
+    let mut queue = session.shared.video.lock().unwrap();
+    queue.recover = true;
+    queue.presented = None;
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn afar_video_presented_frame(
+    session: &WatchSession,
+    round: u64,
+    w: u16,
+    h: u16,
+    pixels_w: u16,
+    pixels_h: u16,
+) -> bool {
+    let stamp = Some((round, (w, h)));
+    let mut queue = session.shared.video.lock().unwrap();
+    if queue.recover || queue.current != stamp {
+        return false;
+    }
+    queue.presented = stamp;
+    queue.decoded = (pixels_w, pixels_h);
     let mut state = session.shared.state.lock().unwrap();
-    if state.status == Status::WaitingForScreen {
+    if matches!(state.status, Status::WaitingForScreen | Status::Checking) {
         state.status = Status::Live;
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn afar_video_presented(session: &WatchSession) {
+    let stamp = session.shared.video.lock().unwrap().current;
+    if let Some((round, (w, h))) = stamp {
+        afar_video_presented_frame(session, round, w, h, w, h);
     }
 }

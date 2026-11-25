@@ -34,6 +34,58 @@ steady-state interval. A separate ARM64 Linux run decoded the same host with
 libavcodec. The [High Performance instructions](../../README.md#apple-high-performance)
 describe the Docker networking setup and remaining device coverage.
 
+## Adaptive iPhone and iPad display validation
+
+The window owns the login, Rust worker and latest image. A replacement screen
+view can display that image as soon as it attaches. The client measures the
+desktop area above the key bar, fits frames immediately, and submits a settled
+preference after 350 ms. Keyboard occlusion leaves the preference alone.
+
+The panel keeps its physical dimensions and a 2880 × 2880 maximum when its mode
+changes. This supports either orientation within 8,294,400 backing pixels. Afar
+offers up to two backing pixels per local point. For compact viewports below
+800 points wide or 600 points tall, it uses that pixel size as a 1× Mac mode.
+The Mini's 402 × 730 HiDPI request had yielded an unrelated 800 × 600 desktop
+with 1600 × 1200 backing. Its 804 × 1460 request produced a portrait desktop.
+
+On the M4 Mac mini (Mac16,10, macOS 26.3.1(a), build 25D771280a), the iPhone
+18 Pro simulator connected through Afar's Connect screen. It presented 804 × 1460,
+then 1500 × 668 in landscape, then 804 × 1460 back in portrait. Each assertion
+waited for a decoded frame of the granted size. The host logged one type-33
+login, one virtual display creation, two updates to display ID 109, and its
+deallocation after Disconnect. Core Graphics observed the pointer move in both
+directions on display 109 after the final rotation.
+
+This Mac announced desktop coordinates with RFB DesktopSize. Its single-stream
+HEVC pictures supply the actual decoded pixel size. An encoder restart briefly
+unbound its UDP port while the protected TCP connection remained live.
+The fixture also exercises version-5 AppleDisplayLayout with distinct logical
+and backing dimensions, media re-offers with fresh SRTP keys, and single-image
+and four-strip delivery. A peer that ignored the resize kept the initial
+804 × 1460 canvas through both rotations. Another paused video for 17 seconds
+before each layout grant. Both resumed or retained accurate input, received the
+click at (803, 730), and returned fresh video on the original connection.
+
+To repeat the Duo run, use `e2e/test-display-continuity.sh` with
+`AFAR_RESIZE_POLICY=late`, `TEST_RUNNER_AFAR_EXTERNAL_ROTATION=1`, and
+`TEST_RUNNER_AFAR_RESIZE_WINDOW_SECONDS=110`. Use Device Hub's pose and
+rotation controls during that window. On iPad, set
+`TEST_RUNNER_AFAR_EXTERNAL_ROTATION=1` and `TEST_RUNNER_AFAR_IPAD_WINDOW=1`
+to exercise the system window handle. The test peer records each grant and
+click. The test waits for the green video response before disconnecting.
+
+On the iOS 27.2 Duo simulator, Device Hub switched inner → outer → inner in
+both orientations, rotated each display, then interleaved rapid folds and
+rotation. A moving HEVC peer delayed grants by two seconds and refused a second
+connection. It granted inner modes of 1336 × 1576 and 1732 × 1176, and outer
+modes of 764 × 1192 and 1188 × 768. After the sequence it received the protected
+click at (1731, 588) on the 1732 × 1176 desktop and sent the green verification
+frames. On the 13-inch iPad Pro simulator, dragging the window corner resized
+the window from 1032 × 1376 to 389 × 578 points. The peer granted 1032 × 1276
+and 776 × 1020, then received the click at (775, 510). Each run used one
+connection, one login and one virtual display. Physical hinge and display
+handoff behavior remains unverified.
+
 ## Locked-console reliability on macOS 26.3.1(a)
 
 On November 23, 2026, a physical iPhone Duo connected over Tailscale to a Mac

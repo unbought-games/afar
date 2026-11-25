@@ -34,8 +34,11 @@ Afar. Closing the window or choosing **Disconnect** ends the session.
 ## Apple High Performance
 
 iOS negotiates Apple video during connection. On macOS, select **High
-Performance virtual display** before connecting. Afar requests one 1280 × 720
-SDR virtual display at up to 60 Hz. The host chooses the display it grants.
+Performance virtual display** before connecting. The iPhone and iPad request one
+SDR virtual display sized for the desktop area of the current window, with up to
+2× backing scale and a 3840 × 2160 pixel budget. The Mac client requests
+1280 × 720. The host chooses the actual mode. The viewer fits the current frame
+immediately and keeps the same session while negotiating supported live changes.
 
 Afar owns RSA-SRP, protected control, virtual-display requests, SRTP and HEVC
 packet assembly in Rust. The Apple viewer passes the compressed video to
@@ -63,6 +66,10 @@ pixels through the crate's public decoder. Run `e2e/test-apple-media.sh` on
 Linux with Python cryptography, OpenSSL 3 and an FFmpeg build with libx265.
 For Apple app UI tests, run `e2e/apple_media_fixture.py --port 15940 --strips 4`
 and set `TEST_RUNNER_AFAR_MEDIA_FIXTURE_PORT=15940` on the test run.
+To check adaptive geometry, set `SIMULATOR_UDID` to a booted iPhone and run
+`e2e/test-display-continuity.sh` after generating the Xcode project. The peer
+refuses replacement connections and checks the coordinates before returning the
+green frame. `AFAR_RESIZE_POLICY` selects `accept`, `clamp`, `late`, `pause` (a 17-second encoder stall), or `ignore`.
 
 A native Linux viewer needs a return path to its fixed UDP media port.
 Use `--move-pointer` on the headless example to exercise input without clicking

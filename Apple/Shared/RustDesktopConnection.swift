@@ -19,11 +19,16 @@ final class RustDesktopConnection: Identifiable {
     }
     private var handle: Handle?
 
+    private var usesVideo = false
+    private var decoderGeneration: UInt64?
     private var decoder: HEVCDesktopDecoder?
     #if os(iOS)
     init?(endpoint: Endpoint) {
         guard let pointer = afar_desktop_connect(endpoint.host, endpoint.port) else { return nil }
         handle = Handle(pointer)
+    }
+    func prefer(_ mode: DisplayPreference) {
+        if let handle { afar_desktop_prefer_size(handle.pointer, mode.width, mode.height, mode.backingWidth, mode.backingHeight) }
     }
     #else
     init?(endpoint: Endpoint, control: Bool, highPerformance: Bool = false) {
@@ -70,7 +75,7 @@ final class RustDesktopConnection: Identifiable {
             if previous != status {
                 let message = detail.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
                 if status == AFAR_CONFIRM_PEER {
-                    if afar_desktop_uses_video(pointer) { decoder = HEVCDesktopDecoder() }
+                    usesVideo = afar_desktop_uses_video(pointer)
                     let method: DesktopLoginMethod
                     switch Int(afar_desktop_login_method(pointer)) {
                     case AFAR_LOGIN_APPLE_ACCOUNT: method = .appleAccount
@@ -86,20 +91,31 @@ final class RustDesktopConnection: Identifiable {
                 previous = status
             }
             guard handle != nil, status != AFAR_CLOSED else { return }
-            if let decoder, status == AFAR_WAITING_FRAME || status == AFAR_LIVE {
+            if usesVideo, status == AFAR_WAITING_FRAME || status == AFAR_LIVE || status == AFAR_CHECKING {
                 do {
-                    var newest: CGImage?
+                    var newest: (CGImage, UInt64, UInt16, UInt16)?
                     for _ in 0..<64 {
-                        let nal = afar_video_take_nal(pointer)
+                        let unit = afar_video_take_unit(pointer)
+                        let nal = unit.nal
                         guard let bytes = nal.bytes else { break }
                         defer { afar_video_free_nal(nal) }
                         let data = Data(bytes: bytes, count: nal.len)
-                        decoder.configureCanvas(width: nal.width, height: nal.height)
-                        if let image = try decoder.consume(data, source: nal.source, time: nal.time, last: nal.end) {
-                            newest = image
+                        if decoderGeneration != unit.generation {
+                            decoder = HEVCDesktopDecoder(width: Int(nal.width), height: Int(nal.height))
+                            decoderGeneration = unit.generation
+                            newest = nil
+                        }
+                        guard let decoder else { continue }
+                        if let image = try decoder.consume(data, source: nal.source, time: nal.time, last: nal.end, singleImage: unit.single_image) {
+                            newest = (image, unit.generation, nal.width, nal.height)
                         }
                     }
-                    if let newest { afar_video_presented(pointer); update(.frame(newest)) }
+                    if let (image, round, width, height) = newest,
+                       afar_video_presented_frame(pointer, round, width, height, UInt16(image.width), UInt16(image.height)) {
+                        update(.frame(image))
+                    }
+                } catch is HEVCDesktopDecoder.Recovery {
+                    afar_video_refresh(pointer)
                 } catch {
                     update(.status(AFAR_CLOSED, error.localizedDescription))
                     return
@@ -114,7 +130,7 @@ final class RustDesktopConnection: Identifiable {
                     update(.frame(image))
                 }
             }
-            do { try await Task.sleep(for: .milliseconds(decoder != nil ? 8 : (status == AFAR_LIVE ? 16 : 100))) }
+            do { try await Task.sleep(for: .milliseconds(usesVideo ? 8 : (status == AFAR_LIVE ? 16 : 100))) }
             catch { return }
         }
     }

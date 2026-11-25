@@ -6,6 +6,7 @@ use std::{collections::HashMap, io};
 const MAX_NAL: usize = 8 * 1024 * 1024;
 pub struct VideoNal {
     pub ssrc: u32,
+    pub single_image: bool,
     pub timestamp: u32,
     pub order: u16,
     pub end_of_picture: bool,
@@ -79,6 +80,7 @@ impl Depacketizer {
                 order
             };
             VideoNal {
+                single_image: !explicit_order,
                 timestamp: time,
                 ssrc,
                 order,

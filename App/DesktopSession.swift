@@ -11,7 +11,7 @@ final class DesktopSession {
     private(set) var pointer = CGPoint.zero
     private(set) var framebufferSize = CGSize.zero
     var heldModifiers: Set<Modifier> = []
-    @ObservationIgnored private var frame: CGImage?
+    @ObservationIgnored private(set) var frame: CGImage?
     @ObservationIgnored private var connection: RustDesktopConnection?
     private let finish: (String?) -> Void
 
@@ -30,9 +30,22 @@ final class DesktopSession {
         frame = image
     }
 
-    func takeFrame() -> CGImage? {
-        defer { frame = nil }
-        return frame
+    private var pendingSize: Task<Void, Never>?
+    private var preference: DisplayPreference?
+
+    func layout(size: CGSize, scale: CGFloat) {
+        guard let next = DisplayPreference(size: size, scale: scale), next != preference else { return }
+        let initial = preference == nil
+        preference = next
+        pendingSize?.cancel()
+        if initial {
+            connection?.prefer(next)
+        } else {
+            pendingSize = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                self?.connection?.prefer(next)
+            }
+        }
     }
 
     private var x: UInt16 { UInt16(clamping: Int(pointer.x.rounded())) }
@@ -91,6 +104,7 @@ final class DesktopSession {
 
     func detach() {
         releaseInput()
+        pendingSize?.cancel()
         connection = nil
     }
 

@@ -5,9 +5,11 @@ ephemeral. Only the fixed fixture identity is accepted. No real desktop is share
 """
 
 import argparse
+from functools import lru_cache
 import hashlib
 import hmac
 import os
+import queue
 import re
 import secrets
 import socket
@@ -111,7 +113,13 @@ class Fixture(socketserver.StreamRequestHandler):
         video = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             self.request.settimeout(35)
+            self.server.connections += 1
+            print(f"Connection {self.server.connections}", flush=True)
+            if self.server.single_session and self.server.connections != 1:
+                return
             wrap = self.login()
+            self.server.logins += 1
+            print(f"Authenticated login {self.server.logins}", flush=True)
             assert take(self.rfile, 1) == b"\xc1"
             self.wfile.write(u16(1280) + u16(720) + bytes(16) + u32(4) + b"Afar")
             command = take(self.rfile, 1)
@@ -126,7 +134,14 @@ class Fixture(socketserver.StreamRequestHandler):
             assert take(self.rfile, 12)[:2] == b"\x0a\x00"
             self.decrypt = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
             self.seq = 0
-            assert self.record()[0] == 0x1d
+            def requested(record):
+                assert record[0] == 0x1d and len(record) == 196
+                bw, bh, w, h = struct.unpack_from(">4I", record, 12 + 0x9c)
+                assert 0 < w <= bw <= 4096 and 0 < h <= bh <= 4096 and bw * bh <= 3840 * 2160
+                return (w, h, bw, bh)
+
+            mode = requested(self.record())
+            print(f"Display created {mode}", flush=True)
             while True:
                 offer = self.record()
                 if offer[0] == 0x1c:
@@ -155,10 +170,23 @@ class Fixture(socketserver.StreamRequestHandler):
             key, iv = next_key, next_iv
             sender = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
             self.decrypt = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
-            layout = u16(5) + bytes(74)
-            reply(bytes([0, 0, 0, 1]) + bytes(4) + u16(1280) + u16(720) + u32(0x451)
-                  + u16(len(layout)) + layout, 2)
-            assert self.record()[0] == 9 and self.record()[0] == 3
+            def layout(mode, seq):
+                w, h, bw, bh = mode
+                body = u16(5) + struct.pack(">4H", *mode) + bytes(66)
+                reply(bytes([0, 0, 0, 1]) + bytes(4) + u16(w) + u16(h) + u32(0x451)
+                      + u16(len(body)) + body, seq)
+                print(f"Granted logical {w}x{h}, backing {bw}x{bh}", flush=True)
+
+            if self.server.resize == "clamp":
+                mode = (*mode[:2], *mode[:2])
+            layout(mode, 2)
+            arm = self.record()
+            if arm[0] == 0x1c:
+                offer = arm
+                key_offset = 128 + num(offer[10:12]) + 46
+                session_key = offer[key_offset:key_offset + 46]
+                arm = self.record()
+            assert arm[0] == 9 and self.record()[0] == 3
             # The Mini binds the UDP endpoint after processing the offer. Let
             # the viewer send its first report while the port is still closed.
             time.sleep(0.1)
@@ -181,36 +209,75 @@ class Fixture(socketserver.StreamRequestHandler):
                     break
                 if time.monotonic() >= deadline:
                     raise TimeoutError
-            crypt = key_material(session_key, 0, 32)
-            auth = key_material(session_key, 1, 20)
-            salt = num(key_material(session_key, 2, 14)) << 16
+            self.request.settimeout(None)
+            switches = queue.Queue()
+            paused = threading.Event()
             clicked = threading.Event()
             gone = threading.Event()
-
             def observe_input():
+                granted = mode
+                seq = 3
                 try:
                     while True:
                         event = self.record()
-                        if len(event) == 18 and event[0] == 16:
+                        if event[0] == 0x1d:
+                            preferred = requested(event)
+                            print(f"Resize {preferred}", flush=True)
+                            if self.server.resize == "ignore":
+                                continue
+                            if self.server.resize == "pause":
+                                paused.set()
+                                time.sleep(17)
+                                paused.clear()
+                            if self.server.resize == "late":
+                                time.sleep(2)
+                            if self.server.resize == "clamp":
+                                w, h = preferred[:2]
+                                preferred = (w, h, w, h)
+                            granted = preferred
+                            layout(granted, seq)
+                            seq += 1
+                        elif event[0] == 0x1c:
+                            offset = 128 + num(event[10:12]) + 46
+                            switches.put((granted, event[offset:offset + 46]))
+                            capability = event[offset + 46:]
+                            reply(bytes([0, 0, 0, 1]) + bytes(8) + u32(1010) + u16(len(capability)) + capability, seq)
+                            seq += 1
+                        elif len(event) == 18 and event[0] == 16:
                             block = Cipher(algorithms.AES(key), modes.ECB()).decryptor().update(event[2:])
                             if block[10:12] == bytes([255, 1]):
-                                clicked.set()
+                                x, y = struct.unpack_from(">HH", block, 12)
+                                print(f"Click {x},{y} in {granted[:2]}", flush=True)
+                                if not self.server.check_edge or (x == granted[0] - 1 and abs(y - granted[1] // 2) <= 1):
+                                    clicked.set()
                 except (EOFError, OSError):
                     gone.set()
 
             threading.Thread(target=observe_input, daemon=True).start()
-            sequences = [0] * self.server.strips
-            order = 0
-            for iteration in range(1200 if isinstance(self, SavedComputerFixture) else 150):
-                if gone.is_set():
-                    break
+            switches.put((mode, session_key))
+            group = 0
+            first = True
+            while not gone.is_set():
+                while paused.is_set() and not gone.is_set():
+                    time.sleep(0.05)
+                if not switches.empty():
+                    mode, session_key = switches.get()
+                    crypt = key_material(session_key, 0, 32)
+                    auth = key_material(session_key, 1, 20)
+                    salt = num(key_material(session_key, 2, 14)) << 16
+                    sequences = [0] * self.server.strips
+                    order = 0
+                    group += 1
+                    clicked.clear()
+                _, _, width, height = mode
+                rows = height if self.server.strips == 1 else ((height + 255) // 256) * 64
                 frame = 0
-                for nal in (self.server.clicked if clicked.is_set() else self.server.nals):
+                for nal in self.server.clip(width, rows, clicked.is_set()):
                     kind = (nal[0] >> 1) & 63
                     slot = frame % self.server.strips if kind < 32 else 0
-                    source = 0x12345678 + slot
-                    timestamp = order * 3000
-                    don = u16(order) if self.server.strips == 4 else b""
+                    source = 0x12345678 + group * 4 + slot
+                    timestamp = (order * 3000) & 0xffffffff
+                    don = u16(order & 0xffff) if self.server.strips == 4 else b""
                     if len(nal) < 1000:
                         packets = [nal[:2] + don + nal[2:]]
                     else:
@@ -219,22 +286,25 @@ class Fixture(socketserver.StreamRequestHandler):
                                           kind | (128 if j == 0 else 0) | (64 if j + 1 == len(chunks) else 0)])
                                    + don + chunk for j, chunk in enumerate(chunks)]
                     for j, payload in enumerate(packets):
-                        seq = sequences[slot]
+                        index = sequences[slot]
+                        seq = index & 0xffff
                         header = bytes([0x80, 100 | (128 if j+1 == len(packets) else 0)]) + u16(seq) + u32(timestamp) + u32(source)
-                        iv = salt ^ (source << 64) ^ (seq << 16)
+                        iv = salt ^ (source << 64) ^ (index << 16)
                         wire = header + aes(crypt, modes.CTR(iv.to_bytes(16, "big")), payload)
-                        video.sendto(wire + hmac.digest(auth, wire + bytes(4), "sha1")[:10], client)
+                        video.sendto(wire + hmac.digest(auth, wire + u32(index >> 16), "sha1")[:10], client)
                         sequences[slot] += 1
                     order += 1
                     if kind < 32:
                         frame += 1
                         time.sleep(1 / (self.server.frame_rate * self.server.strips))
-                if iteration == 0:
+                if first:
                     print("Sent first synthetic video sequence", flush=True)
+                    first = False
         except (EOFError, BrokenPipeError, ConnectionResetError, TimeoutError):
             pass
         finally:
             video.close()
+            print(f"Closed connection {self.server.connections}", flush=True)
 
 
 class SavedComputerFixture(Fixture):
@@ -268,9 +338,19 @@ def main():
     parser.add_argument("--strips", type=int, choices=(1, 4), default=1)
     parser.add_argument("--saved-computers-test", action="store_true",
                         help="Exercise matching, changed and missing keys for SavedComputerTests")
+    parser.add_argument("--resize", choices=("accept", "ignore", "late", "clamp", "pause"), default="accept")
+    parser.add_argument("--check-edge", action="store_true")
+    parser.add_argument("--single-session", action="store_true", help="Reject any replacement connection")
     args = parser.parse_args()
     params = subprocess.check_output([args.openssl, "genpkey", "-genparam", "-algorithm", "DH", "-pkeyopt", "group:modp_4096"])
-    def clip(source):
+    @lru_cache(maxsize=16)
+    def clip(width, height, clicked):
+        pattern = "testsrc2=size"
+        if clicked:
+            pattern = "color=c=0x22bb55:size"
+        elif args.saved_computers_test:
+            pattern = "color=c=0x357c88:size"
+        source = f"{pattern}={width}x{height}:rate=24"
         stream = subprocess.check_output(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", source,
                                           "-vf", "format=yuv444p", "-frames:v", "8", "-c:v", "libx265", "-x265-params",
                                           "pools=none:frame-threads=1:bframes=0:log-level=error", "-f", "hevc", "pipe:1"])
@@ -291,12 +371,12 @@ def main():
             server.keys = [server.key, rsa.generate_private_key(public_exponent=65537, key_size=2048)]
             server.attempt = 0
         server.strips = args.strips
-        height = 720 if args.strips == 1 else 192
         server.frame_rate = 6 if args.saved_computers_test else 24
-        # A quiet, solid desktop leaves headroom for the UI automation process.
-        picture = "color=c=0x357c88:size" if args.saved_computers_test else "testsrc2=size"
-        server.nals = clip(f"{picture}=1280x{height}:rate=24")
-        server.clicked = clip(f"color=c=0x22bb55:size=1280x{height}:rate=24")
+        server.clip = clip
+        server.connections = server.logins = 0
+        server.resize = args.resize
+        server.check_edge = args.check_edge
+        server.single_session = args.single_session
         print("Fixture public key", hashlib.sha256(server.der).hexdigest(), flush=True)
         server.serve_forever()
 

@@ -2,14 +2,26 @@ import SwiftUI
 
 struct SessionView: View {
     let session: DesktopSession
+    let isRendering: Bool
     @Environment(\.scenePhase) private var phase
     @Environment(\.isEnabled) private var enabled
     @State private var showsKeyboard = false
 
+    @State private var barHeight: CGFloat = 0
+
     var body: some View {
-        ZStack {
+        ZStack(alignment: .bottom) {
             Color.black.ignoresSafeArea()
-            RemoteScreen(session: session, showsKeyboard: showsKeyboard)
+            VStack(spacing: 0) {
+                RemoteScreen(session: session, showsKeyboard: showsKeyboard, toolbarHeight: barHeight, isRendering: isRendering)
+                Color.clear.frame(height: barHeight)
+            }
+            .ignoresSafeArea(.keyboard)
+            let bar = KeyBar(session: session, showsKeyboard: $showsKeyboard)
+            Group {
+                if isRendering { bar } else { bar.hidden() }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
         }
         .onChange(of: phase) { if phase != .active { session.releaseInput() } }
         .onChange(of: enabled) {
@@ -19,9 +31,6 @@ struct SessionView: View {
             }
         }
         .onDisappear { session.releaseInput() }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            KeyBar(session: session, showsKeyboard: $showsKeyboard)
-        }
     }
 }
 

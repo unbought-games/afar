@@ -42,6 +42,7 @@ struct State {
 }
 struct Shared {
     video: Mutex<high_performance::Queue>,
+    preference: Mutex<Option<crate::apple::Geometry>>,
     host_key: Mutex<Option<[u8; 32]>>,
     state: Mutex<State>,
     input: input::Queue,
@@ -147,6 +148,7 @@ impl WatchSession {
     ) -> io::Result<Self> {
         let shared = Arc::new(Shared {
             video: Mutex::default(),
+            preference: Mutex::default(),
             host_key: Mutex::default(),
             input: input::Queue::default(),
             control,

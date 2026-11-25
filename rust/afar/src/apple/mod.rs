@@ -1,5 +1,7 @@
 //! Client for Apple's high performance screen sharing extension.
 mod auth;
+mod display;
+pub use display::Geometry;
 #[cfg(all(target_os = "linux", feature = "linux-ffmpeg"))]
 pub mod linux;
 mod media;
@@ -101,14 +103,22 @@ pub struct AppleSession {
 impl AppleSession {
     /// Start the protected control channel and request one fixed virtual display.
     pub async fn open_display(
-        mut self,
+        self,
         width: u16,
         height: u16,
         control: bool,
     ) -> io::Result<AppleDisplay> {
-        if width == 0 || height == 0 || u32::from(width) * u32::from(height) > 3840 * 2160 {
-            return Err(invalid("Unsupported virtual display size."));
-        }
+        let mode = Geometry::new((width, height), (width, height))
+            .ok_or_else(|| invalid("Unsupported virtual display size."))?;
+        self.open_mode(mode, control, false).await
+    }
+
+    pub(crate) async fn open_mode(
+        mut self,
+        mode: Geometry,
+        control: bool,
+        adaptive: bool,
+    ) -> io::Result<AppleDisplay> {
         let (tx, rx) = timeout(
             Duration::from_secs(15),
             records::activate(&mut self.socket, &self.wrap, control),
@@ -119,32 +129,17 @@ impl AppleSession {
             socket: self.socket,
             tx,
             rx,
-            width,
-            height,
+            mode,
+            adaptive,
             control,
         };
-        let mut descriptor = vec![0u8; 196];
-        descriptor[0] = 0x1d;
-        descriptor[2..4].copy_from_slice(&192u16.to_be_bytes());
-        descriptor[4..8].copy_from_slice(&[0, 1, 0, 1]);
-        let d = &mut descriptor[12..];
-        d[..2].copy_from_slice(&184u16.to_be_bytes());
-        d[2..6].copy_from_slice(b"Afar");
-        d[0x82..0x86].copy_from_slice(&(f32::from(width) * 0.2646).to_be_bytes());
-        d[0x86..0x8a].copy_from_slice(&(f32::from(height) * 0.2646).to_be_bytes());
-        d[0x8a..0x8e].copy_from_slice(&u32::from(width).to_be_bytes());
-        d[0x8e..0x92].copy_from_slice(&u32::from(height).to_be_bytes());
-        d[0x9a..0x9c].copy_from_slice(&1u16.to_be_bytes());
-        for (word, value) in d[0x9c..0xac]
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip([width, height, width, height])
-        {
-            word.copy_from_slice(&u32::from(value).to_be_bytes());
-        }
-        d[0xac..0xb4].copy_from_slice(&60f64.to_be_bytes());
-        display.tx.send(&mut display.socket, &descriptor).await?;
+        display
+            .tx
+            .send(
+                &mut display.socket,
+                &mode.descriptor(adaptive.then_some(mode)),
+            )
+            .await?;
         Ok(display)
     }
 }
@@ -152,7 +147,7 @@ pub struct AppleDisplay {
     socket: TcpStream,
     tx: records::Records,
     rx: records::Records,
-    width: u16,
-    height: u16,
+    mode: Geometry,
+    adaptive: bool,
     control: bool,
 }
