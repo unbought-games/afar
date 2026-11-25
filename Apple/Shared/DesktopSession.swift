@@ -20,12 +20,10 @@ final class DesktopSession {
     private(set) var frame: DesktopFrame?
     #endif
     @ObservationIgnored private(set) var connection: RustDesktopConnection?
-    let control: Bool
     private let finish: (AfarErrorReport?) -> Void
 
-    init(connection: RustDesktopConnection, control: Bool, finish: @escaping (AfarErrorReport?) -> Void) {
+    init(connection: RustDesktopConnection, finish: @escaping (AfarErrorReport?) -> Void) {
         self.connection = connection
-        self.control = control
         self.finish = finish
     }
 
@@ -70,7 +68,7 @@ final class DesktopSession {
     func movePointer(to point: CGPoint) {
         let nextX = UInt16(clamping: Int(point.x.rounded()))
         let nextY = UInt16(clamping: Int(point.y.rounded()))
-        if !control || submit({ afar_desktop_move($0, nextX, nextY) }) {
+        if submit({ afar_desktop_move($0, nextX, nextY) }) {
             pointer = point
         }
     }

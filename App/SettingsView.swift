@@ -2,7 +2,6 @@ import SwiftUI
 import UIKit
 
 struct SettingsView: View {
-    @AppStorage("viewOnly") private var viewOnly = false
     @AppStorage("backgroundConnection") private var backgroundConnection = BackgroundConnection.keep
     @Environment(\.scenePhase) private var scenePhase
     @State private var selectedName = UIApplication.shared.alternateIconName
@@ -12,7 +11,6 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section {
-                Toggle("View only", isOn: $viewOnly)
                 Picker("When in background", selection: $backgroundConnection) {
                     ForEach(BackgroundConnection.allCases, id: \.self) { choice in
                         Text(choice.title).tag(choice)

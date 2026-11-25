@@ -98,7 +98,7 @@ The [Rust target list](https://doc.rust-lang.org/stable/rustc/platform-support.h
 
 ## Presentation and accessibility contract
 
-Clients should make connection state, retry progress, secure/legacy status, input ownership, view-only mode and unavailable features perceivable through their platform's accessibility APIs. Expose keyboard navigation and a reliable way to release remote shortcut capture.
+Clients should make connection state, retry progress, secure/legacy status, input ownership and unavailable features perceivable through their platform's accessibility APIs. Expose keyboard navigation and a reliable way to release remote shortcut capture.
 
 Framebuffer pixels do not provide a remote accessibility tree. An accessible local shell is feasible; promising screen-reader access to arbitrary remote applications requires a separately supported semantic channel or an explicitly designed assistive feature. Document that limit honestly.
 
@@ -109,7 +109,7 @@ Use protocol facts to generate native messaging. For example: a host identity ch
 - Cancel during DNS, TLS, credential prompts and retry delay.
 - Close the view with in-flight frames, callbacks and operations without leaks or callbacks into destroyed UI.
 - Demonstrate correct keyboard behavior for at least two materially different layouts and an IME.
-- Demonstrate focus-loss release behavior, view-only enforcement and stale-frame input gating.
+- Demonstrate focus-loss release behavior and stale-frame input gating.
 - Demonstrate disconnect/reconnect without replayed input or unsolicited clipboard transmission.
 - Demonstrate accurate trust, permission and unsupported-feature messaging.
 - Demonstrate Unicode/layout typing, modifier conflicts, partial cancellation, explicit paste fallback and secret redaction; unknown Unicode support must not trigger silent character substitution.

@@ -17,17 +17,7 @@ struct SessionView: View {
                 Color.clear.frame(height: barHeight)
             }
             .ignoresSafeArea(.keyboard)
-            let bar = Group {
-                if session.control {
-                    KeyBar(session: session, showsKeyboard: $showsKeyboard)
-                } else {
-                    HStack {
-                        Label("View only", systemImage: "eye")
-                        Spacer()
-                        Button("Disconnect") { session.disconnect() }.buttonStyle(.bordered)
-                    }.padding(.horizontal).padding(.vertical, 6).background(.bar)
-                }
-            }
+            let bar = KeyBar(session: session, showsKeyboard: $showsKeyboard)
             Group {
                 if isRendering { bar } else { bar.hidden() }
             }

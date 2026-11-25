@@ -203,6 +203,7 @@ final class DesktopTests: XCTestCase {
     func testControlLocalDesktop() async throws {
         let fixture = try localDesktop()
         let app = fixtureApp()
+        app.launchArguments += ["-viewOnly", "YES"]
         app.launch()
         positionForPixelChecks(app)
         try await openLink(fixture.address, in: app)
@@ -226,15 +227,13 @@ final class DesktopTests: XCTestCase {
         try forget(address: fixture.address, in: app)
     }
 
-    func testViewOnlyWindow() async throws {
+    func testCloseConnectedWindow() async throws {
         let fixture = try localDesktop()
         let app = fixtureApp()
         app.launch()
-        app.descendants(matching: .any)["View only"].firstMatch.click()
         try await openLink(fixture.address, in: app)
         signIn(to: app, password: fixture.password)
         XCTAssertTrue(app.images["Remote desktop"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.staticTexts["View only"].exists)
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(app.windows.firstMatch.waitForNonExistence(timeout: 5))
         app.terminate()

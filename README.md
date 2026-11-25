@@ -12,8 +12,7 @@ use the [Afar Rust library](rust/afar/src/lib.rs) for screen sharing and input.
 
 Drag one finger to move the pointer, tap to click, and tap the keyboard button
 to type. Open the ellipsis menu to disconnect. Opening a connection link during
-a session lets you review the new address before switching computers. Turn on
-**View only** in Settings to connect without sending input.
+a session lets you review the new address before switching computers.
 
 Afar uses your device’s network connection. Standard VNC screen and input
 traffic requires a trusted network or an encrypted tunnel for privacy.
@@ -31,8 +30,7 @@ Check the peer address and verify a new Mac host key with its owner. **Save pass
 stores the login in your Mac’s Keychain. Afar can then sign in automatically when the
 key matches. For standard VNC, confirm the address and sign in on each visit.
 
-Select **View only** before connecting for a read-only session. In Control mode,
-click inside the desktop and use the mouse, trackpad and keyboard directly.
+Click inside the desktop to use your mouse, trackpad and keyboard.
 The **Hotkeys** menu sends shortcuts to the remote desktop, including Command-W
 and Command-Q. Pressing those shortcuts on your keyboard closes the local window
 or quits Afar. Closing the window or choosing **Disconnect** ends the session.
@@ -92,7 +90,13 @@ library increment with a working app feature or a new connection.
 ## Build for macOS
 
 The standalone Mac project targets macOS 14 and later. With Xcode, XcodeGen
-and stable Rust installed, generate and open the project from the repository root.
+and stable Rust installed, run this from the repository root to build and open Afar.
+
+```sh
+make macos
+```
+
+To work in Xcode, generate and open the project.
 
 ```sh
 xcodegen generate --spec project-macos.yml

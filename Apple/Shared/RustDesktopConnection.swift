@@ -34,8 +34,8 @@ final class RustDesktopConnection: Identifiable {
     private var decoder: DesktopVideoWorker?
     private let monitor = NWPathMonitor()
     private var lastPath: NWPath?
-    init?(endpoint: Endpoint, control: Bool = true) {
-        guard let pointer = afar_desktop_connect_with_control(endpoint.host, endpoint.port, control) else { return nil }
+    init?(endpoint: Endpoint) {
+        guard let pointer = afar_desktop_connect(endpoint.host, endpoint.port) else { return nil }
         handle = Handle(pointer)
         monitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor in

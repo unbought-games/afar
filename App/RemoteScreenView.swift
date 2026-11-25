@@ -69,7 +69,6 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         #endif
         imageLayer.magnificationFilter = .nearest
         imageLayer.contentsGravity = .resize
-        cursorLayer.isHidden = !session.control
         cursorLayer.backgroundColor = UIColor.white.cgColor
         cursorLayer.borderColor = UIColor.black.cgColor
         cursorLayer.borderWidth = 1.5
@@ -107,7 +106,6 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             addGestureRecognizer(recognizer)
         }
 
-        if !session.control { dragPress.isEnabled = false }
         for recognizer in [movePan, dragPress, click, rightClick, scroll, pinch] {
             addGestureRecognizer(recognizer)
         }
@@ -327,7 +325,7 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     // MARK: Keyboard
 
-    override var canBecomeFirstResponder: Bool { session.control }
+    override var canBecomeFirstResponder: Bool { true }
 
     var hasText: Bool { true }
     var autocorrectionType: UITextAutocorrectionType = .no

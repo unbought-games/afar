@@ -15,7 +15,7 @@ struct MacDesktopView: View {
             ZStack {
                 if model.hasFrame, let session = model.desktop {
                     MacDesktopSurface(session: session,
-                                      interactive: model.control && model.status == AFAR_LIVE && appActive && !reviewingLink)
+                                      interactive: model.status == AFAR_LIVE && appActive && !reviewingLink)
                 }
                 if model.status == AFAR_CONFIRM_PEER, let method = model.loginMethod {
                     if let computer = model.saved, let pinned = computer.hostKey, model.fingerprint != pinned {
@@ -44,14 +44,13 @@ struct MacDesktopView: View {
         }
         .navigationSubtitle(model.saved?.title ?? model.endpoint.address)
         .toolbar {
-            if model.hasFrame, model.control, let session = model.desktop {
+            if model.hasFrame, let session = model.desktop {
                 Menu("Hotkeys", systemImage: "keyboard") {
                     ForEach(Hotkey.common) { hotkey in
                         Button("\(hotkey.name)  \(hotkey.label)") { session.press(hotkey.key, modifiers: hotkey.modifiers) }
                     }
                 }.disabled(model.status != AFAR_LIVE)
             }
-            if !model.control { Text("View only") }
             Button(model.hasFrame ? "Disconnect" : "Cancel") { model.finish(nil) }
         }
         .onAppear { updateActivity() }

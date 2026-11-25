@@ -5,7 +5,6 @@ struct MacConnectionView: View {
     @EnvironmentObject private var library: ComputerLibrary
     @State private var window = DesktopWindow()
     @State private var sheet: ComputerSheet?
-    @State private var control = true
 
     var body: some View {
         Group {
@@ -51,7 +50,7 @@ struct MacConnectionView: View {
     }
 
     private func connect(_ endpoint: Endpoint) {
-        window.connect(to: endpoint, library: library, control: control)
+        window.connect(to: endpoint, library: library)
     }
 
     private var computers: some View {
@@ -99,10 +98,6 @@ struct MacConnectionView: View {
             }
         }
         .padding(28).frame(maxWidth: 700, maxHeight: .infinity, alignment: .topLeading)
-        .toolbar {
-            Toggle("View only", isOn: Binding(get: { !control }, set: { control = !$0 }))
-                .help("Connect without sending mouse or keyboard input")
-        }
     }
 
     private var addButton: some View {

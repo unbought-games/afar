@@ -15,7 +15,6 @@ struct AfarApp: App {
 private struct RootView: View {
     @EnvironmentObject private var library: ComputerLibrary
     @Environment(\.scenePhase) private var phase
-    @AppStorage("viewOnly") private var viewOnly = false
     @State private var window = DesktopWindow()
     @State private var launching: Bool
     @State private var sheet: ComputerSheet?
@@ -88,6 +87,6 @@ private struct RootView: View {
     }
 
     private func connect(_ endpoint: Endpoint) {
-        window.connect(to: endpoint, library: library, control: !viewOnly)
+        window.connect(to: endpoint, library: library)
     }
 }

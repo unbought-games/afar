@@ -322,7 +322,7 @@ final class DesktopConnectionTests: XCTestCase {
         XCTAssertTrue(app.buttons["Add Computer"].waitForExistence(timeout: 5))
     }
 
-    func testViewOnlyDesktop() throws {
+    func testKeyboardAvailableWithLegacyPreference() throws {
         let env = ProcessInfo.processInfo.environment
         guard let port = env["VNC_E2E_PORT"], let password = env["VNC_E2E_PASSWORD"] else {
             throw XCTSkip("Requires the local VNC desktop.")
@@ -339,9 +339,9 @@ final class DesktopConnectionTests: XCTestCase {
         field.tap()
         field.typeText(password)
         app.buttons["Sign In"].tap()
-        XCTAssertTrue(app.staticTexts["View only"].waitForExistence(timeout: 15))
-        XCTAssertFalse(app.buttons["Show Keyboard"].exists)
+        XCTAssertTrue(app.buttons["Show Keyboard"].waitForExistence(timeout: 15))
         dismissFixturePasswordPrompt(in: app)
+        app.buttons["Hotkeys"].tap()
         app.buttons["Disconnect"].tap()
         XCTAssertTrue(app.buttons["Add Computer"].waitForExistence(timeout: 8))
     }

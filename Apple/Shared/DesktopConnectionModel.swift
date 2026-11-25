@@ -7,7 +7,6 @@ final class DesktopConnectionModel: Identifiable {
     let endpoint: Endpoint
     let finish: (AfarErrorReport?) -> Void
     private let library: ComputerLibrary
-    let control: Bool
     private var automaticLogin: Bool
     private(set) var saved: SavedComputer?
     var username: String
@@ -28,11 +27,10 @@ final class DesktopConnectionModel: Identifiable {
     @ObservationIgnored private var observation: Task<Void, Never>?
     var account: String { username.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    init(id: UUID, endpoint: Endpoint, library: ComputerLibrary, automaticLogin: Bool, control: Bool = true,
+    init(id: UUID, endpoint: Endpoint, library: ComputerLibrary, automaticLogin: Bool,
          finish: @escaping (AfarErrorReport?) -> Void) {
         self.id = id
         self.endpoint = endpoint
-        self.control = control
         self.library = library
         self.automaticLogin = automaticLogin
         let computer = library.computer(at: endpoint)
@@ -118,12 +116,12 @@ final class DesktopConnectionModel: Identifiable {
 
     func start() {
         guard connection == nil else { return }
-        guard let session = RustDesktopConnection(endpoint: endpoint, control: control) else {
+        guard let session = RustDesktopConnection(endpoint: endpoint) else {
             finish(AfarErrorReport(message: "Couldn’t start screen sharing. Try connecting again.", diagnostic: "DESKTOP-START · The Rust session could not be created."))
             return
         }
         connection = session
-        desktop = DesktopSession(connection: session, control: control, finish: finish)
+        desktop = DesktopSession(connection: session, finish: finish)
         observation = Task { [weak self] in
             await session.observe { [weak self] update in
                 guard self?.connection === session else { return }
