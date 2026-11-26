@@ -26,9 +26,16 @@ final class DesktopView: NSView {
     weak var connection: RustDesktopConnection?
     var interactive = false {
         didSet {
-            if oldValue && !interactive { releaseInput() }
+            guard oldValue != interactive else { return }
+            if !interactive { releaseInput() }
+            window?.invalidateCursorRects(for: self)
         }
     }
+
+    private static let transparentCursor = NSCursor(
+        image: NSImage(size: NSSize(width: 1, height: 1), flipped: false) { _ in true },
+        hotSpot: .zero
+    )
 
     private var token: UInt64 = 0
     private var image: CGImage?
@@ -46,11 +53,13 @@ final class DesktopView: NSView {
         let frame = next.image
         token = next.token
         guard image !== frame else { return }
-        if let image, image.width != frame.width || image.height != frame.height {
-            releaseInput()
+        let sizeChanged = image?.width != frame.width || image?.height != frame.height
+        if sizeChanged {
+            if image != nil { releaseInput() }
             zoom = 1
         }
         image = frame
+        if sizeChanged { window?.invalidateCursorRects(for: self) }
         needsDisplay = true
     }
 
@@ -72,7 +81,19 @@ final class DesktopView: NSView {
                             y: (point.y - rect.minY) * CGFloat(image.height) / rect.height)
         }
         zoom = Viewport.clampedZoom(zoom * (1 + event.magnification))
+        if desktopRect != rect { window?.invalidateCursorRects(for: self) }
         needsDisplay = true
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        guard interactive, let window else { return }
+        // The framebuffer extends under the native toolbar in the titleless window.
+        let content = convert(window.contentLayoutRect, from: nil)
+        let rect = visibleRect.intersection(desktopRect).intersection(content)
+        if !rect.isEmpty {
+            addCursorRect(rect, cursor: Self.transparentCursor)
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
