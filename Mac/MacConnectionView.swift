@@ -2,13 +2,18 @@ import AfarCore
 import SwiftUI
 
 struct MacConnectionView: View {
+    @Binding var launching: Bool
+    let icon: AppIcon
+
     @EnvironmentObject private var library: ComputerLibrary
     @State private var window = DesktopWindow()
     @State private var sheet: ComputerSheet?
 
     var body: some View {
         Group {
-            if let model = window.session {
+            if launching {
+                LaunchView(palette: icon.palette) { launching = false }
+            } else if let model = window.session {
                 MacDesktopView(model: model, reviewingLink: sheet != nil)
                     .id(model.id)
             } else if let failure = window.connectionError {
@@ -28,6 +33,7 @@ struct MacConnectionView: View {
         .onDisappear { window.session?.finish(nil) }
         .onOpenURL { url in
             guard url.scheme?.lowercased() == "vnc" else { return }
+            launching = false
             sheet = .review(UUID(), Endpoint.parse(url.absoluteString, requireScheme: true))
         }
         .sheet(item: $sheet) { route in

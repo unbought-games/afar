@@ -81,6 +81,7 @@ final class SavedComputerTests: XCTestCase {
         tap(app.buttons["Save"])
         app.terminate()
         app.launch()
+        tap(app.descendants(matching: .any)["launch-animation"].firstMatch)
         tap(app.buttons[home])
         let trust = app.buttons["Sign In"]
         XCTAssertTrue(trust.waitForExistence(timeout: 10))

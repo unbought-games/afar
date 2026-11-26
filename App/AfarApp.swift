@@ -6,7 +6,7 @@ struct AfarApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(showsLaunch: library.computers.isEmpty)
+            RootView()
                 .environmentObject(library)
         }
     }
@@ -16,12 +16,8 @@ private struct RootView: View {
     @EnvironmentObject private var library: ComputerLibrary
     @Environment(\.scenePhase) private var phase
     @State private var window = DesktopWindow()
-    @State private var launching: Bool
+    @State private var launching = true
     @State private var sheet: ComputerSheet?
-
-    init(showsLaunch: Bool) {
-        _launching = State(initialValue: showsLaunch)
-    }
 
     var body: some View {
         // Keep one presentation host when a cold VNC link skips the launch view

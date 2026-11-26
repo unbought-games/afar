@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct AfarMacApp: App {
+    @State private var launching = true
     @StateObject private var library: ComputerLibrary
 
     init() {
@@ -19,7 +20,7 @@ struct AfarMacApp: App {
 
     var body: some Scene {
         Window("Afar", id: "desktop") {
-            MacConnectionView()
+            MacConnectionView(launching: $launching, icon: icon)
                 .environmentObject(library)
                 .frame(minWidth: 560, minHeight: 440)
                 .onChange(of: icon, initial: true) {

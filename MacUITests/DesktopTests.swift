@@ -165,6 +165,7 @@ final class DesktopTests: XCTestCase {
         let app = fixtureApp()
         let name = "Office " + UUID().uuidString.prefix(6)
         app.launch()
+        XCTAssertTrue(app.buttons["Add Computer"].waitForExistence(timeout: 10))
         app.buttons["Add Computer"].click()
         let host = app.textFields["host"]
         host.click()
@@ -181,6 +182,9 @@ final class DesktopTests: XCTestCase {
         XCTAssertTrue(app.buttons["Connect to " + name].waitForExistence(timeout: 5), app.debugDescription)
         app.terminate()
         app.launch()
+        let animation = app.descendants(matching: .any)["launch-animation"].firstMatch
+        XCTAssertTrue(animation.waitForExistence(timeout: 3))
+        animation.click()
         app.buttons["Edit " + name].click()
         app.buttons["Forget Computer"].click()
         app.buttons["Forget"].click()
@@ -244,6 +248,7 @@ final class DesktopTests: XCTestCase {
     private func forget(address: String, in app: XCUIApplication) throws {
         // The port distinguishes disposable fixtures from other saved loopback computers.
         let edit = app.buttons["edit-" + address]
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
         edit.click()
         app.buttons["Forget Computer"].click()
         app.buttons["Forget"].click()

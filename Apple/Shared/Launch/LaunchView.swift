@@ -15,10 +15,15 @@ struct LaunchView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: onFinished)
+        #if os(iOS)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
+        #endif
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Afar")
+        .accessibilityHint("Skip the launch animation")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("launch-animation")
         .task {
             let hold = reduceMotion ? LaunchTimeline.reducedMotionHold : LaunchTimeline.duration
             do {
