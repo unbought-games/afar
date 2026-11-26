@@ -1,5 +1,5 @@
 use super::{
-    AppleDisplay, Geometry, invalid,
+    AppleDisplay, CursorShape, Geometry, cursor, invalid,
     offer::{Offer, answer_geometry},
     records::Records,
     video::{VideoNal, VideoQueue},
@@ -70,6 +70,10 @@ fn automatic_updates((width, height): (u16, u16)) -> Vec<u8> {
     message
 }
 impl ControlWriter {
+    async fn arm_updates(&mut self, size: (u16, u16), local_cursor: bool) -> io::Result<()> {
+        self.send(&automatic_updates(size)).await?;
+        self.send(&framebuffer_request(size, local_cursor)).await
+    }
     async fn send(&mut self, body: &[u8]) -> io::Result<()> {
         time::timeout(
             Duration::from_secs(5),
@@ -111,11 +115,22 @@ pub struct VideoSession {
     video_deadline: Instant,
 
     control: bool,
+    cursor: Option<tokio::sync::watch::Receiver<CursorShape>>,
 }
-const CONTROL_PROBE: [u8; 10] = [3, 0, 0, 0, 0, 0, 0, 1, 0, 1];
+fn framebuffer_request((width, height): (u16, u16), local_cursor: bool) -> [u8; 10] {
+    let mut request = [3, 0, 0, 0, 0, 0, 0, 1, 0, 1];
+    if local_cursor {
+        request[6..8].copy_from_slice(&width.to_be_bytes());
+        request[8..10].copy_from_slice(&height.to_be_bytes());
+    }
+    request
+}
 
-fn video_encodings() -> Vec<u8> {
-    let encodings = [1010i32, 0x451, 0, -223, -224];
+fn video_encodings(local_cursor: bool) -> Vec<u8> {
+    let mut encodings = vec![1010i32, 0x451, 0, -223, -224];
+    if local_cursor {
+        encodings.insert(0, cursor::ENCODING);
+    }
     let mut list = vec![2, 0, 0, encodings.len() as u8];
     for encoding in encodings {
         list.extend(encoding.to_be_bytes());
@@ -123,9 +138,62 @@ fn video_encodings() -> Vec<u8> {
     list
 }
 
+// An authenticated record may contain several rectangles. Stop at an unrecognized
+// boundary rather than interpreting bytes inside a payload as another rectangle.
+fn control_rectangles(record: &[u8]) -> impl Iterator<Item = (i32, &[u8])> {
+    let count = match record {
+        [0, _, hi, lo, ..] => u16::from_be_bytes([*hi, *lo]),
+        _ => 0,
+    };
+    let mut rest = record.get(4..).unwrap_or_default();
+    (0..count).map_while(move |_| {
+        let encoding = i32::from_be_bytes(rest.get(8..12)?.try_into().ok()?);
+        let length = match encoding {
+            -223 | -224 => 12,
+            // Preserve exact length validation for standalone rekeys.
+            0x44f if count == 1 => rest.len(),
+            0x44f => rest.len().min(48),
+            1010 | 0x451 => {
+                14 + usize::from(u16::from_be_bytes(rest.get(12..14)?.try_into().ok()?))
+            }
+            cursor::ENCODING => {
+                let id = u32::from_be_bytes(rest.get(12..16)?.try_into().ok()?);
+                if id < 1000 {
+                    16
+                } else {
+                    20usize.checked_add(
+                        u32::from_be_bytes(rest.get(16..20)?.try_into().ok()?) as usize
+                    )?
+                }
+            }
+            0 => {
+                let width = u16::from_be_bytes(rest[4..6].try_into().ok()?);
+                let height = u16::from_be_bytes(rest[6..8].try_into().ok()?);
+                usize::from(width)
+                    .checked_mul(usize::from(height))?
+                    .checked_mul(4)?
+                    .checked_add(12)?
+            }
+            _ => return None,
+        };
+        let (rect, tail) = rest.split_at_checked(length)?;
+        rest = if encoding == -224 { &[] } else { tail };
+        Some((encoding, rect))
+    })
+}
+
 impl AppleDisplay {
-    pub async fn start_video(mut self) -> io::Result<VideoSession> {
-        let offer = Arc::new(Offer::new(self.mode.backing.0, self.mode.backing.1)?);
+    pub async fn start_video(self) -> io::Result<VideoSession> {
+        self.start_video_with_cursor(false).await
+    }
+
+    /// When enabled, render cursor_updates() independently over the video.
+    pub async fn start_video_with_cursor(mut self, local_cursor: bool) -> io::Result<VideoSession> {
+        let offer = Arc::new(Offer::new(
+            self.mode.backing.0,
+            self.mode.backing.1,
+            local_cursor,
+        )?);
         let remote = self.socket.peer_addr()?;
         let mut local = self.socket.local_addr()?;
         local.set_port(remote.port());
@@ -154,12 +222,21 @@ impl AppleDisplay {
             let _ = socket2::SockRef::from(&udp).set_recv_buffer_size(2 * 1024 * 1024);
         }
 
-        self.tx.send(&mut self.socket, &video_encodings()).await?;
-        let request = CONTROL_PROBE;
-        self.tx.send(&mut self.socket, &request).await?;
-        let auto = automatic_updates(self.mode.logical);
-        self.tx.send(&mut self.socket, &auto).await?;
+        self.tx
+            .send(&mut self.socket, &video_encodings(local_cursor))
+            .await?;
+        // Arm cursor updates after the media offer. Arming before the offer can
+        // leave a real login window streaming video without any shape updates.
         self.tx.send(&mut self.socket, &offer.message).await?;
+        self.tx
+            .send(
+                &mut self.socket,
+                &framebuffer_request(self.mode.logical, local_cursor),
+            )
+            .await?;
+        self.tx
+            .send(&mut self.socket, &automatic_updates(self.mode.logical))
+            .await?;
         let (mut reader, writer) = self.socket.into_split();
         let writer = Arc::new(Mutex::new(ControlWriter {
             stream: writer,
@@ -177,34 +254,43 @@ impl AppleDisplay {
         let (updates, grants) = tokio::sync::watch::channel(active.clone());
         let grant_updates = updates.clone();
         let mut has_apple_layout = false;
+        let (cursor_tx, cursor_rx) = tokio::sync::watch::channel(CursorShape::Arrow);
+        let mut cursor_cache = cursor::Cache::default();
         let reader = tokio::spawn(async move {
             loop {
                 let record = rx.receive(&mut reader).await?;
+                if local_cursor && let Some(shape) = cursor_cache.visibility(&record) {
+                    cursor_tx.send_replace(shape);
+                }
                 // Serialize recovery offers and layout grants on the control writer.
                 let mut out = control_writer.lock().await;
                 let mut grant = updates.borrow().clone();
-                // The media answer is also used by hosts without a recognized layout.
-                // Once a layout arrives, an older answer cannot replace its geometry.
-                if grant.layout_revision == 0
-                    && let Some(backing) = answer_geometry(&record)?
-                    && backing != grant.mode.backing
-                {
-                    grant.mode.logical = backing;
-                    grant.mode.backing = backing;
-                    updates.send_replace(grant.clone());
-                }
-                if record.len() >= 16 && record[..4] == [0, 0, 0, 1] {
-                    match i32::from_be_bytes(record[12..16].try_into().unwrap()) {
+                for (encoding, rect) in control_rectangles(&record) {
+                    match encoding {
+                        cursor::ENCODING if local_cursor => {
+                            if let Some(shape) = cursor_cache.update(rect) {
+                                cursor_tx.send_replace(shape);
+                            }
+                        }
+                        1010 if grant.layout_revision == 0 => {
+                            if let Some(backing) = answer_geometry(&rect[12..])?
+                                && backing != grant.mode.backing
+                            {
+                                grant.mode.logical = backing;
+                                grant.mode.backing = backing;
+                                updates.send_replace(grant.clone());
+                            }
+                        }
                         0x44f => {
-                            if record.len() != 52 {
+                            if rect.len() != 48 {
                                 return Err(invalid("Malformed Mac control rekey."));
                             }
-                            rx.rotate(&record[20..])?;
-                            out.records.rotate(&record[20..])?;
+                            rx.rotate(&rect[16..])?;
+                            out.records.rotate(&rect[16..])?;
                         }
-                        -223 if record.len() == 16 && !has_apple_layout => {
-                            let w = u16::from_be_bytes([record[8], record[9]]);
-                            let h = u16::from_be_bytes([record[10], record[11]]);
+                        -223 if !has_apple_layout => {
+                            let w = u16::from_be_bytes([rect[4], rect[5]]);
+                            let h = u16::from_be_bytes([rect[6], rect[7]]);
                             if Geometry::new((w, h), (w, h)).is_some() {
                                 grant.layout_revision += 1;
                                 if let Some(preferred) = out.pending_size.take() {
@@ -213,8 +299,12 @@ impl AppleDisplay {
                                     } else {
                                         (w, h)
                                     };
-                                    let next = Arc::new(Offer::new(backing.0, backing.1)?);
+                                    let next =
+                                        Arc::new(Offer::new(backing.0, backing.1, local_cursor)?);
                                     out.send(&next.message).await?;
+                                    if local_cursor {
+                                        out.arm_updates((w, h), true).await?;
+                                    }
                                     grant.offer = next;
                                     grant.round += 1;
                                     grant.mode.backing = backing;
@@ -226,13 +316,16 @@ impl AppleDisplay {
                         0x451 => {
                             // macOS drops automatic updates across a login-window
                             // handoff, including when the display stays the same size.
-                            if let Some(mode) = Geometry::layout(&record) {
+                            if let Some(mode) = Geometry::layout(&rect[12..]) {
                                 has_apple_layout = true;
                                 out.pending_size = None;
                                 grant.layout_revision += 1;
                                 if self.adaptive && mode.backing != grant.mode.backing {
-                                    let next =
-                                        Arc::new(Offer::new(mode.backing.0, mode.backing.1)?);
+                                    let next = Arc::new(Offer::new(
+                                        mode.backing.0,
+                                        mode.backing.1,
+                                        local_cursor,
+                                    )?);
                                     out.send(&next.message).await?;
                                     grant.offer = next;
                                     grant.round += 1;
@@ -240,8 +333,7 @@ impl AppleDisplay {
                                 grant.mode = mode;
                                 updates.send_replace(grant.clone());
                             }
-                            out.send(&automatic_updates(grant.mode.logical)).await?;
-                            out.send(&request).await?;
+                            out.arm_updates(grant.mode.logical, local_cursor).await?;
                         }
                         _ => {}
                     }
@@ -271,10 +363,18 @@ impl AppleDisplay {
             video_deadline: Instant::now() + Duration::from_secs(15),
 
             control: self.control,
+            cursor: local_cursor.then_some(cursor_rx),
         })
     }
 }
 impl VideoSession {
+    /// Each receiver sees the latest shape immediately, including before the first picture.
+    pub fn cursor_updates(&self) -> Option<tokio::sync::watch::Receiver<CursorShape>> {
+        let mut cursor = self.cursor.clone()?;
+        cursor.mark_changed();
+        Some(cursor)
+    }
+
     /// Drop pre-return datagrams and incomplete pictures. Keep authenticated
     /// replay windows, the negotiated packet format, and the control channel.
     pub(crate) async fn refresh(&mut self) -> io::Result<()> {
@@ -283,9 +383,8 @@ impl VideoSession {
         let logical = self.active.mode.logical;
         {
             let mut writer = self.writer.lock().await;
-            writer.send(&video_encodings()).await?;
-            writer.send(&automatic_updates(logical)).await?;
-            writer.send(&CONTROL_PROBE).await?;
+            writer.send(&video_encodings(self.cursor.is_some())).await?;
+            writer.arm_updates(logical, self.cursor.is_some()).await?;
         }
         'drain: loop {
             for _ in 0..256 {
@@ -316,8 +415,11 @@ impl VideoSession {
             return Ok(());
         }
         let (width, height) = grant.mode.backing;
-        let offer = Arc::new(Offer::new(width, height)?);
+        let offer = Arc::new(Offer::new(width, height, self.cursor.is_some())?);
         out.send(&offer.message).await?;
+        if self.cursor.is_some() {
+            out.arm_updates(grant.mode.logical, true).await?;
+        }
         grant.offer = offer;
         grant.round += 1;
         self.grant_updates.send_replace(grant);

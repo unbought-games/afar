@@ -54,10 +54,10 @@ impl Geometry {
 
     pub(super) fn layout(record: &[u8]) -> Option<Self> {
         let word = |at| u16::from_be_bytes([record[at], record[at + 1]]);
-        if record.len() < 28 || word(16) as usize + 18 != record.len() || word(18) != 5 {
+        if record.len() < 12 || word(0) as usize + 2 != record.len() || word(2) != 5 {
             return None;
         }
-        Self::new((word(20), word(22)), (word(24), word(26)))
+        Self::new((word(4), word(6)), (word(8), word(10)))
     }
 
     pub(super) fn desktop_point(self, x: u16, y: u16) -> (u16, u16) {
@@ -78,8 +78,8 @@ mod tests {
 
     #[test]
     fn layout_grant_controls_input_even_when_the_encoder_uses_another_scale() {
-        let mut record = vec![0; 94];
-        record[16..28].copy_from_slice(&[0, 76, 0, 5, 3, 32, 2, 88, 6, 64, 4, 176]);
+        let mut record = vec![0; 78];
+        record[..12].copy_from_slice(&[0, 76, 0, 5, 3, 32, 2, 88, 6, 64, 4, 176]);
         let granted = Geometry::layout(&record).unwrap();
         assert_eq!(granted.logical, (800, 600));
         assert_eq!(granted.backing, (1600, 1200));

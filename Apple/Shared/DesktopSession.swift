@@ -10,6 +10,7 @@ enum ScrollDirection { case up, down, left, right }
 final class DesktopSession {
     static let pointsPerWheelStep: CGFloat = 2
 
+    var cursor: DesktopCursor?
     private(set) var pointer = CGPoint.zero
     private(set) var framebufferSize = CGSize.zero
     var heldModifiers: Set<Modifier> = []

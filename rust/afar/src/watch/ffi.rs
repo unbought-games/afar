@@ -12,6 +12,65 @@ unsafe extern "C" fn afar_desktop_connect(host: *const c_char, port: u16) -> *mu
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn afar_desktop_connect_with_local_cursor(
+    host: *const c_char,
+    port: u16,
+) -> *mut WatchSession {
+    unsafe { start(host, port, WatchSession::connect_with_local_cursor) }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct AfarCursor {
+    width: u16,
+    height: u16,
+    hotspot_x: u16,
+    hotspot_y: u16,
+    pixels: *mut u8,
+    hidden: bool,
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn afar_desktop_take_cursor(handle: &WatchSession, out: *mut AfarCursor) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let Some(shape) = handle.take_cursor() else {
+        return false;
+    };
+    let cursor = match shape {
+        crate::apple::CursorShape::Hidden => AfarCursor {
+            hidden: true,
+            ..Default::default()
+        },
+        crate::apple::CursorShape::Arrow => AfarCursor::default(),
+        crate::apple::CursorShape::Image(image) => AfarCursor {
+            width: image.width,
+            height: image.height,
+            hidden: false,
+            hotspot_x: image.hotspot.0,
+            hotspot_y: image.hotspot.1,
+            pixels: Box::into_raw(image.bgra.clone().into_boxed_slice()).cast::<u8>(),
+        },
+    };
+    unsafe { out.write(cursor) };
+    true
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn afar_desktop_free_cursor(cursor: AfarCursor) {
+    if !cursor.pixels.is_null() {
+        let len = usize::from(cursor.width) * usize::from(cursor.height) * 4;
+        unsafe {
+            drop(Box::from_raw(ptr::slice_from_raw_parts_mut(
+                cursor.pixels,
+                len,
+            )))
+        };
+    }
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn afar_desktop_connect_with_control(
     host: *const c_char,
     port: u16,
@@ -19,7 +78,13 @@ unsafe extern "C" fn afar_desktop_connect_with_control(
 ) -> *mut WatchSession {
     unsafe {
         start(host, port, |endpoint| {
-            WatchSession::start_mode(endpoint, control, ConnectionProfile::Automatic)
+            WatchSession::start_mode(
+                endpoint,
+                control,
+                ConnectionProfile::Automatic {
+                    local_cursor: false,
+                },
+            )
         })
     }
 }

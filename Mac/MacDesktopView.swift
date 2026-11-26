@@ -86,7 +86,7 @@ private struct MacDesktopSurface: View {
 
     var body: some View {
         if let frame = session.frame, let connection = session.connection {
-            DesktopCanvas(image: frame, connection: connection, interactive: interactive)
+            DesktopCanvas(image: frame, cursor: session.cursor, connection: connection, interactive: interactive)
         }
     }
 }

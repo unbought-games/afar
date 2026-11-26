@@ -175,7 +175,10 @@ final class DesktopConnectionModel: Identifiable {
 
     private func receive(_ update: RustDesktopConnection.Update) {
         switch update {
+        case let .cursor(shape):
+            desktop?.cursor = shape
         case let .login(identity, method):
+            desktop?.cursor = nil
             defer { automaticLogin = false }
             submittedComputer = nil
             hasFrame = false

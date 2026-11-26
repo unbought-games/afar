@@ -166,7 +166,7 @@ pub(super) struct Offer {
     pub video_ssrc: u32,
 }
 impl Offer {
-    pub fn new(w: u16, h: u16) -> io::Result<Self> {
+    pub fn new(w: u16, h: u16, local_cursor: bool) -> io::Result<Self> {
         let call = Uuid::new_v4();
         let source = rand::random::<u32>();
         let codec = Codec {
@@ -210,7 +210,9 @@ impl Offer {
         message[0] = 0x1c;
         message[2..4].copy_from_slice(&((len - 4) as u16).to_be_bytes());
         message[4..6].copy_from_slice(&2u16.to_be_bytes());
-        message[6..10].copy_from_slice(&1u32.to_le_bytes());
+        // Stream 1 supports 60 Hz. Bit 2 requests video without cursor pixels.
+        let flags = 1u32 | (u32::from(local_cursor) << 2);
+        message[6..10].copy_from_slice(&flags.to_be_bytes());
         message[10..12].copy_from_slice(&(ao.len() as u16).to_be_bytes());
         message[12..14].copy_from_slice(&(vo.len() as u16).to_be_bytes());
         message[20..36].copy_from_slice(call.as_bytes());
@@ -239,9 +241,6 @@ impl Offer {
 /// so no trial deserialization of every possible prefix is needed.
 pub(super) fn answer_geometry(record: &[u8]) -> io::Result<Option<(u16, u16)>> {
     use std::io::{Cursor, Read};
-    if record.first() != Some(&0) {
-        return Ok(None);
-    }
     let mut offset = 0;
     for _ in 0..3 {
         let Some(found) = record[offset..].windows(8).position(|w| w == b"bplist00") else {

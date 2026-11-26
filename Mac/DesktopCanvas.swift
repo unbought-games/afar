@@ -4,6 +4,7 @@ import SwiftUI
 
 struct DesktopCanvas: NSViewRepresentable {
     let image: DesktopFrame
+    let cursor: DesktopCursor?
     let connection: RustDesktopConnection
     let interactive: Bool
 
@@ -18,6 +19,7 @@ struct DesktopCanvas: NSViewRepresentable {
     func updateNSView(_ view: DesktopView, context: Context) {
         view.connection = connection
         view.interactive = interactive
+        view.cursor = cursor
         view.display(image)
     }
 }
@@ -30,6 +32,10 @@ final class DesktopView: NSView {
             if !interactive { releaseInput() }
             window?.invalidateCursorRects(for: self)
         }
+    }
+
+    var cursor: DesktopCursor? {
+        didSet { if oldValue !== cursor { window?.invalidateCursorRects(for: self) } }
     }
 
     private static let transparentCursor = NSCursor(
@@ -92,8 +98,17 @@ final class DesktopView: NSView {
         let content = convert(window.contentLayoutRect, from: nil)
         let rect = visibleRect.intersection(desktopRect).intersection(content)
         if !rect.isEmpty {
-            addCursorRect(rect, cursor: Self.transparentCursor)
+            addCursorRect(rect, cursor: desktopCursor)
         }
+    }
+
+    private var desktopCursor: NSCursor {
+        guard let cursor, !cursor.hidden else { return Self.transparentCursor }
+        guard let shape = cursor.image, let image else { return .arrow }
+        let scale = desktopRect.width / CGFloat(image.width)
+        let size = CGSize(width: CGFloat(shape.width) * scale, height: CGFloat(shape.height) * scale)
+        let hotspot = CGPoint(x: cursor.hotspot.x * scale, y: cursor.hotspot.y * scale)
+        return NSCursor(image: NSImage(cgImage: shape, size: size), hotSpot: hotspot)
     }
 
     override func draw(_ dirtyRect: NSRect) {

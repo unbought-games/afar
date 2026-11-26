@@ -62,6 +62,7 @@ impl State {
     }
 }
 struct Shared {
+    cursor: Mutex<Option<tokio::sync::watch::Receiver<crate::apple::CursorShape>>>,
     video: Mutex<high_performance::Queue>,
     preference: Mutex<Option<crate::apple::Geometry>>,
     host_key: Mutex<Option<[u8; 32]>>,
@@ -74,6 +75,7 @@ struct Shared {
 impl Shared {
     fn new(control: bool) -> Self {
         Self {
+            cursor: Mutex::default(),
             video: Mutex::default(),
             preference: Mutex::default(),
             host_key: Mutex::default(),
@@ -191,7 +193,7 @@ async fn deadline<T>(f: impl Future<Output = io::Result<T>>) -> io::Result<T> {
 enum ConnectionProfile {
     Standard(AuthPolicy),
     HighPerformance,
-    Automatic,
+    Automatic { local_cursor: bool },
 }
 
 enum Negotiated {
@@ -231,7 +233,7 @@ impl ConnectionProfile {
             Self::HighPerformance => {
                 return Ok(Negotiated::Video(ApplePeer::connect(endpoint).await?));
             }
-            Self::Automatic => (
+            Self::Automatic { .. } => (
                 TcpStream::connect((endpoint.host.as_str(), endpoint.port)).await
                     .map_err(|_| Reason::TransportLost.error("Couldn’t reach the computer. Check its address and network connection."))?,
                 AuthPolicy::PreferAppleAllowVncPassword,
@@ -295,7 +297,30 @@ impl WatchSession {
         Self::start_mode(endpoint, control, ConnectionProfile::HighPerformance)
     }
     pub fn connect(endpoint: Endpoint) -> io::Result<Self> {
-        Self::start_mode(endpoint, true, ConnectionProfile::Automatic)
+        Self::start_mode(
+            endpoint,
+            true,
+            ConnectionProfile::Automatic {
+                local_cursor: false,
+            },
+        )
+    }
+    /// Interactive Apple sessions request a separate cursor. Poll take_cursor()
+    /// for shape changes and apply them at local input speed.
+    pub fn connect_with_local_cursor(endpoint: Endpoint) -> io::Result<Self> {
+        Self::start_mode(
+            endpoint,
+            true,
+            ConnectionProfile::Automatic { local_cursor: true },
+        )
+    }
+    pub fn take_cursor(&self) -> Option<crate::apple::CursorShape> {
+        let mut slot = self.shared.cursor.lock().unwrap();
+        let rx = slot.as_mut()?;
+        if !rx.has_changed().unwrap_or(false) {
+            return None;
+        }
+        Some(rx.borrow_and_update().clone())
     }
     fn start_mode(
         endpoint: Endpoint,
@@ -511,7 +536,10 @@ async fn run_session(
             previous_peer = Some(identity);
             match negotiated {
                 Negotiated::Video(peer) => {
-                    high_performance::run(peer, answer, shared.clone(), cancelled).await
+                    let local_cursor =
+                        matches!(profile, ConnectionProfile::Automatic { local_cursor: true });
+                    high_performance::run(peer, answer, shared.clone(), cancelled, local_cursor)
+                        .await
                 }
                 Negotiated::Desktop(socket, challenge) => {
                     let socket = tokio::select! {
@@ -573,6 +601,7 @@ async fn run_session(
             s.frame = None;
             shared.input.push(Input::Release);
             *shared.video.lock().unwrap() = Default::default();
+            *shared.cursor.lock().unwrap() = None;
             delay
         };
         tokio::select! {
@@ -675,7 +704,10 @@ mod tests {
                 assert_eq!(socket.read(&mut [0; 1]).await.unwrap(), 0);
             };
             let (result, ()) = tokio::join!(
-                ConnectionProfile::Automatic.negotiate(&endpoint, Some(expected)),
+                ConnectionProfile::Automatic {
+                    local_cursor: false
+                }
+                .negotiate(&endpoint, Some(expected)),
                 peer
             );
             assert_eq!(
@@ -739,7 +771,14 @@ mod tests {
             };
             let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
-                    run_session(&endpoint, ConnectionProfile::Automatic, &shared, &mut stop),
+                    run_session(
+                        &endpoint,
+                        ConnectionProfile::Automatic {
+                            local_cursor: false
+                        },
+                        &shared,
+                        &mut stop
+                    ),
                     peer
                 )
             })

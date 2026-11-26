@@ -28,7 +28,7 @@ struct RemoteScreen: UIViewRepresentable {
 
 /// Trackpad-style remote screen: drag moves the pointer, tap clicks, two-finger tap right-clicks,
 /// long-press drags, two-finger drag scrolls, pinch zooms.
-final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
+final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPointerInteractionDelegate {
     private static let cursorSize: CGFloat = 10
 
     private var displayedToken: UInt64?
@@ -45,6 +45,8 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private lazy var compositor = commands.map { CIContext(mtlCommandQueue: $0, options: [.cacheIntermediates: false]) }
     #endif
     private let cursorLayer = CALayer()
+    private var displayedCursor: DesktopCursor?
+    private lazy var pointerInteraction = UIPointerInteraction(delegate: self)
     private var zoom: CGFloat = 1
     private var displayLink: CADisplayLink?
 
@@ -75,6 +77,7 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         cursorLayer.cornerRadius = Self.cursorSize / 2
         layer.addSublayer(imageLayer)
         layer.addSublayer(cursorLayer)
+        addInteraction(pointerInteraction)
 
         movePan.maximumNumberOfTouches = 1
         movePan.delegate = self
@@ -166,7 +169,6 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     @objc private func render() {
         let viewport = viewport
-        let pointerPosition = viewport.viewPoint(for: session.pointer)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -223,10 +225,54 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         }
 
         #endif
-        let size = Self.cursorSize
-        cursorLayer.frame = CGRect(x: pointerPosition.x - size / 2, y: pointerPosition.y - size / 2,
-                                   width: size, height: size)
+        updateCursor(in: viewport)
+        CATransaction.commit()
+    }
 
+    private func updateCursor(in viewport: Viewport) {
+        let pointerPosition = viewport.viewPoint(for: session.pointer)
+        let cursor = session.cursor
+        if displayedCursor !== cursor {
+            pointerInteraction.invalidate()
+            displayedCursor = cursor
+            cursorLayer.isHidden = cursor?.hidden == true
+            cursorLayer.contents = cursor?.image
+            let hasImage = cursor?.image != nil
+            cursorLayer.backgroundColor = hasImage ? nil : UIColor.white.cgColor
+            cursorLayer.borderWidth = hasImage ? 0 : 1.5
+            cursorLayer.cornerRadius = hasImage ? 0 : Self.cursorSize / 2
+        }
+        if let cursor, let image = cursor.image {
+            let scale = viewport.scale
+            cursorLayer.frame = CGRect(x: pointerPosition.x - cursor.hotspot.x * scale,
+                                       y: pointerPosition.y - cursor.hotspot.y * scale,
+                                       width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+        } else {
+            let size = Self.cursorSize
+            cursorLayer.frame = CGRect(x: pointerPosition.x - size / 2, y: pointerPosition.y - size / 2,
+                                       width: size, height: size)
+        }
+    }
+
+    func pointerInteraction(_ interaction: UIPointerInteraction, regionFor request: UIPointerRegionRequest,
+                            defaultRegion: UIPointerRegion) -> UIPointerRegion? {
+        let rect = viewport.contentFrame.intersection(bounds)
+        guard session.cursor != nil, isRendering, rect.contains(request.location) else { return nil }
+        return UIPointerRegion(rect: rect, identifier: nil)
+    }
+
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+        .hidden()
+    }
+
+    private func movePointer(to point: CGPoint) {
+        session.movePointer(to: point)
+        // A gesture can move the cursor and the zoomed camera between video frames.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let viewport = viewport
+        imageLayer.frame = viewport.contentFrame
+        updateCursor(in: viewport)
         CATransaction.commit()
     }
 
@@ -244,11 +290,11 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
         guard recognizer.state == .began || recognizer.state == .changed else { return }
-        session.movePointer(to: viewport.remotePoint(for: recognizer.location(in: self)))
+        movePointer(to: viewport.remotePoint(for: recognizer.location(in: self)))
     }
 
     @objc private func handleMouseClick(_ recognizer: UITapGestureRecognizer) {
-        session.movePointer(to: viewport.remotePoint(for: recognizer.location(in: self)))
+        movePointer(to: viewport.remotePoint(for: recognizer.location(in: self)))
         session.click(recognizer.buttonMaskRequired == .secondary ? .right : .left)
     }
 
@@ -258,11 +304,11 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         case .began:
             let travel = recognizer.translation(in: self)
             let origin = CGPoint(x: position.x - travel.x, y: position.y - travel.y)
-            session.movePointer(to: viewport.remotePoint(for: origin))
+            movePointer(to: viewport.remotePoint(for: origin))
             session.setButton(.left, isDown: true)
-            session.movePointer(to: viewport.remotePoint(for: position))
+            movePointer(to: viewport.remotePoint(for: position))
         case .changed:
-            session.movePointer(to: viewport.remotePoint(for: position))
+            movePointer(to: viewport.remotePoint(for: position))
         case .ended, .cancelled, .failed:
             session.setButton(.left, isDown: false)
         default: break
@@ -270,7 +316,7 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     @objc private func handleMove(_ recognizer: UIPanGestureRecognizer) {
-        session.movePointer(to: viewport.pointer(movedBy: recognizer.translation(in: self)))
+        movePointer(to: viewport.pointer(movedBy: recognizer.translation(in: self)))
         recognizer.setTranslation(.zero, in: self)
     }
 

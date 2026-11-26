@@ -58,13 +58,13 @@ final class DesktopTests: XCTestCase {
         let window = app.windows.firstMatch
         let initialSize = try XCTUnwrap(screen.value as? String)
         screen.hover()
-        try await assertLocalCursor(visible: false)
+        try await assertFixtureCursor(true)
         let finder = XCUIApplication(bundleIdentifier: "com.apple.finder")
         finder.activate()
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5))
-        try await assertLocalCursor(visible: true)
+        try await assertFixtureCursor(false)
         app.activate()
-        try await assertLocalCursor(visible: false)
+        try await assertFixtureCursor(true)
         let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).withOffset(CGVector(dx: -2, dy: -2))
         corner.click(forDuration: 0.3, thenDragTo: corner.withOffset(window.frame.width < 750 ? CGVector(dx: 140, dy: 110) : CGVector(dx: -140, dy: -110)))
         let resized = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@ AND value != nil", initialSize), object: screen)
@@ -73,9 +73,9 @@ final class DesktopTests: XCTestCase {
         // The HEVC color conversion and the display profile both affect the decoded green.
         try await waitForColor(0x22bb55, on: screen, tolerance: 40)
         screen.hover()
-        try await assertLocalCursor(visible: false)
+        try await assertFixtureCursor(true)
         app.buttons["Disconnect"].hover()
-        try await assertLocalCursor(visible: true)
+        try await assertFixtureCursor(false)
         let proof = XCTAttachment(screenshot: window.screenshot())
         proof.name = "Resized Mac desktop"
         proof.lifetime = .keepAlways
@@ -89,20 +89,26 @@ final class DesktopTests: XCTestCase {
         try forget(address: "127.0.0.1:\(port)", in: app)
     }
 
-    private func assertLocalCursor(visible: Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+    private func assertFixtureCursor(_ expected: Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         repeat {
-            if let data = NSCursor.currentSystem?.image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: data) {
-                let hasVisiblePixel = (0..<bitmap.pixelsHigh).contains { y in
-                    (0..<bitmap.pixelsWide).contains { x in
-                        (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0
+            if let data = NSCursor.currentSystem?.image.tiffRepresentation,
+               let bitmap = NSBitmapImageRep(data: data),
+               let center = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB) {
+                let magenta = center.redComponent > 0.8 && center.greenComponent < 0.4 && center.blueComponent > 0.8
+                if expected && magenta { return }
+                if !expected && !magenta {
+                    let visible = (0..<bitmap.pixelsHigh).contains { y in
+                        (0..<bitmap.pixelsWide).contains { x in
+                            (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0
+                        }
                     }
+                    if visible { return }
                 }
-                if hasVisiblePixel == visible { return }
             }
             try await Task.sleep(for: .milliseconds(100))
         } while ContinuousClock.now < deadline
-        XCTFail("Expected the local cursor to be " + (visible ? "visible" : "hidden"), file: file, line: line)
+        XCTFail("Expected the system pointer to use the fixture cursor: \(expected)", file: file, line: line)
     }
 
     func testSavedComputerIdentityAndResume() async throws {

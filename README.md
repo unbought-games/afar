@@ -52,6 +52,10 @@ libavcodec software decoder. A Rust application can also consume the compressed
 video directly. The first profile delivers video and input. Audio playback is
 a later increment.
 
+In an interactive High Performance session, the host sends cursor shapes and
+hotspots separately from video. The Mac uses its system pointer and the touch
+clients move a local cursor over the desktop. [Implementation and locked-Mini measurements](docs/design/APPLE.md#how-the-high-performance-cursor-works)
+
 The headless Rust example accepts a numeric peer, a previously verified RSA
 host-key fingerprint, and a username. It reads the password from standard input
 and writes Annex B HEVC to standard output. The `identify` subcommand prints

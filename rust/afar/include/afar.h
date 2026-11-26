@@ -21,6 +21,14 @@ enum { AFAR_CONNECTING, AFAR_CONFIRM_PEER, AFAR_AUTHENTICATING, AFAR_WAITING_FRA
 typedef struct { uint16_t width, height; uint8_t *pixels; size_t length; uint64_t token; } AfarFrame;
 // Connect using the system network route and negotiate an interactive desktop.
 AfarWatch *afar_desktop_connect(const char *host, uint16_t port);
+// Opt into local cursor rendering on Apple High Performance connections.
+AfarWatch *afar_desktop_connect_with_local_cursor(const char *host, uint16_t port);
+typedef struct { uint16_t width, height, hotspot_x, hotspot_y; uint8_t *pixels; bool hidden; } AfarCursor;
+// True on change. Hide the local pointer when hidden is set. Null pixels
+// on a visible cursor requests the local default pointer. Otherwise
+// pixels are top-down premultiplied BGRA. Free each returned cursor once after use.
+bool afar_desktop_take_cursor(const AfarWatch *, AfarCursor *out);
+void afar_desktop_free_cursor(AfarCursor);
 AfarWatch *afar_desktop_connect_with_control(const char *host, uint16_t port, bool control);
 void afar_desktop_prefer_size(const AfarWatch *, uint16_t width, uint16_t height, uint16_t backing_width, uint16_t backing_height);
 bool afar_desktop_uses_video(const AfarWatch *);

@@ -629,6 +629,7 @@ mod tests {
         let shared = Arc::new(Shared {
             changed: tokio::sync::watch::channel(()).0,
             login: Default::default(),
+            cursor: Default::default(),
             video: Default::default(),
             preference: Default::default(),
             host_key: Default::default(),
@@ -726,6 +727,7 @@ mod tests {
         let shared = Arc::new(Shared {
             changed: tokio::sync::watch::channel(()).0,
             login: Default::default(),
+            cursor: Default::default(),
             video: Default::default(),
             preference: Default::default(),
             host_key: Default::default(),

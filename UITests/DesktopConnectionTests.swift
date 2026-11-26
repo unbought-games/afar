@@ -11,7 +11,7 @@ final class DesktopConnectionTests: XCTestCase {
         XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://127.0.0.1:\(port)")))
         let button = app.buttons["review-connect"]
         XCTAssertTrue(button.waitForExistence(timeout: 12))
-        button.tap()
+        button.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).tap()
         let user = app.textFields["Username"]
         XCTAssertTrue(user.waitForExistence(timeout: 12))
         try signIn(app, env: ["VNC_E2E_ARD_USERNAME": "afar", "VNC_E2E_ARD_PASSWORD": "fixture-only"])
@@ -29,6 +29,21 @@ final class DesktopConnectionTests: XCTestCase {
             await fulfillment(of: [active], timeout: 20)
         }
         try await waitForColor(0x22bb55, on: screen)
+        let before = try fixtureCursorX(on: screen)
+        let start = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
+        let end = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5))
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            start.click(forDuration: 0.05, thenDragTo: end)
+        } else {
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        var after = try fixtureCursorX(on: screen)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while after <= before + 0.08 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+            after = try fixtureCursorX(on: screen)
+        }
+        XCTAssertGreaterThan(after, before + 0.08, "The host cursor should follow local trackpad motion")
         let proof = XCTAttachment(screenshot: screen.screenshot())
         proof.name = "HEVC video decoded in Afar"
         proof.lifetime = .keepAlways
@@ -226,7 +241,12 @@ final class DesktopConnectionTests: XCTestCase {
 
     private func returnToDesktop(_ app: XCUIApplication, backgroundSeconds: TimeInterval = 0) throws {
         XCUIDevice.shared.press(.home)
-        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8))
+        // On a multi-display simulator Home can go to the other display.
+        if app.state == .runningForeground && !app.wait(for: .runningBackground, timeout: 2)
+            && app.state == .runningForeground {
+            XCUIApplication(bundleIdentifier: "com.apple.Preferences").activate()
+        }
+        XCTAssertTrue(app.state == .runningBackgroundSuspended || app.wait(for: .runningBackground, timeout: 8))
         if backgroundSeconds > 0 { Thread.sleep(forTimeInterval: backgroundSeconds) }
         app.activate()
         let keyboard = app.buttons["Show Keyboard"]
@@ -498,6 +518,26 @@ final class DesktopConnectionTests: XCTestCase {
             password.typeText(try XCTUnwrap(env["VNC_E2E_ARD_PASSWORD"]))
         }
         app.buttons["Sign In"].tap()
+    }
+
+    // The fixture's cursor is magenta and its video is solid green after a click.
+    private func fixtureCursorX(on screen: XCUIElement) throws -> CGFloat {
+        let image = screen.screenshot().image
+        let width = 256, height = max(1, Int(256 * image.size.height / image.size.width))
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        // UIImage applies the device orientation. A landscape Duo screenshot
+        // can still have a portrait-ordered CGImage underneath.
+        UIGraphicsPushContext(ctx)
+        image.draw(in: CGRect(x: 0, y: 0, width: width, height: height))
+        UIGraphicsPopContext()
+        let pixels = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+        let matches = (0..<width * height).filter { i in
+            pixels[4 * i] > 200 && pixels[4 * i + 1] < 70 && pixels[4 * i + 2] > 200
+        }
+        let x = try XCTUnwrap(matches.first, "Missing host cursor over the remote video")
+        return CGFloat(x % width) / CGFloat(width)
     }
 
     private func waitForColor(_ rgb: Int, on surface: XCUIElement, minimumMatches: Int = 15) async throws {
