@@ -29,7 +29,15 @@ final class DesktopConnectionTests: XCTestCase {
             await fulfillment(of: [active], timeout: 20)
         }
         try await waitForColor(0x22bb55, on: screen)
-        let before = try fixtureCursorX(on: screen)
+        let before = try fixtureCursor(on: screen)
+        let dimensions = try XCTUnwrap(screen.value as? String).components(separatedBy: " × ")
+        let framebufferWidth = try XCTUnwrap(Double(dimensions[0]))
+        // The 32-pixel fixture covers 64 framebuffer pixels at the default zoom.
+        XCTAssertEqual(before.width, 64 / framebufferWidth, accuracy: 2.0 / 256)
+        let proof = XCTAttachment(screenshot: app.screenshot())
+        proof.name = "Remote desktop with host cursor"
+        proof.lifetime = .keepAlways
+        add(proof)
         let start = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
         let end = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5))
         if UIDevice.current.userInterfaceIdiom == .pad {
@@ -37,17 +45,13 @@ final class DesktopConnectionTests: XCTestCase {
         } else {
             start.press(forDuration: 0.05, thenDragTo: end)
         }
-        var after = try fixtureCursorX(on: screen)
+        var after = try fixtureCursor(on: screen).minX
         let deadline = ContinuousClock.now + .seconds(3)
-        while after <= before + 0.08 && ContinuousClock.now < deadline {
+        while after <= before.minX + 0.08 && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(100))
-            after = try fixtureCursorX(on: screen)
+            after = try fixtureCursor(on: screen).minX
         }
-        XCTAssertGreaterThan(after, before + 0.08, "The host cursor should follow local trackpad motion")
-        let proof = XCTAttachment(screenshot: screen.screenshot())
-        proof.name = "HEVC video decoded in Afar"
-        proof.lifetime = .keepAlways
-        add(proof)
+        XCTAssertGreaterThan(after, before.minX + 0.08, "The host cursor should follow local trackpad motion")
     }
 
     func testAdaptiveDisplayContinuity() async throws {
@@ -521,7 +525,7 @@ final class DesktopConnectionTests: XCTestCase {
     }
 
     // The fixture's cursor is magenta and its video is solid green after a click.
-    private func fixtureCursorX(on screen: XCUIElement) throws -> CGFloat {
+    private func fixtureCursor(on screen: XCUIElement) throws -> (minX: CGFloat, width: CGFloat) {
         let image = screen.screenshot().image
         let width = 256, height = max(1, Int(256 * image.size.height / image.size.width))
         let ctx = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
@@ -536,8 +540,10 @@ final class DesktopConnectionTests: XCTestCase {
         let matches = (0..<width * height).filter { i in
             pixels[4 * i] > 200 && pixels[4 * i + 1] < 70 && pixels[4 * i + 2] > 200
         }
-        let x = try XCTUnwrap(matches.first, "Missing host cursor over the remote video")
-        return CGFloat(x % width) / CGFloat(width)
+        let columns = matches.map { $0 % width }
+        let left = try XCTUnwrap(columns.min(), "Missing host cursor over the remote video")
+        let right = try XCTUnwrap(columns.max())
+        return (CGFloat(left) / CGFloat(width), CGFloat(right - left + 1) / CGFloat(width))
     }
 
     private func waitForColor(_ rgb: Int, on surface: XCUIElement, minimumMatches: Int = 15) async throws {

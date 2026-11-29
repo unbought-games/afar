@@ -29,7 +29,7 @@ struct RemoteScreen: UIViewRepresentable {
 /// Trackpad-style remote screen: drag moves the pointer, tap clicks, two-finger tap right-clicks,
 /// long-press drags, two-finger drag scrolls, pinch zooms.
 final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPointerInteractionDelegate {
-    private static let cursorSize: CGFloat = 10
+    private static let fallbackCursorSize: CGFloat = 20
 
     private var displayedToken: UInt64?
     private let session: DesktopSession
@@ -74,7 +74,7 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate, U
         cursorLayer.backgroundColor = UIColor.white.cgColor
         cursorLayer.borderColor = UIColor.black.cgColor
         cursorLayer.borderWidth = 1.5
-        cursorLayer.cornerRadius = Self.cursorSize / 2
+        cursorLayer.cornerRadius = Self.fallbackCursorSize / 2
         layer.addSublayer(imageLayer)
         layer.addSublayer(cursorLayer)
         addInteraction(pointerInteraction)
@@ -240,15 +240,14 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate, U
             let hasImage = cursor?.image != nil
             cursorLayer.backgroundColor = hasImage ? nil : UIColor.white.cgColor
             cursorLayer.borderWidth = hasImage ? 0 : 1.5
-            cursorLayer.cornerRadius = hasImage ? 0 : Self.cursorSize / 2
+            cursorLayer.cornerRadius = hasImage ? 0 : Self.fallbackCursorSize / 2
         }
-        if let cursor, let image = cursor.image {
-            let scale = viewport.scale
-            cursorLayer.frame = CGRect(x: pointerPosition.x - cursor.hotspot.x * scale,
-                                       y: pointerPosition.y - cursor.hotspot.y * scale,
-                                       width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+        if let layout = cursor?.bitmapLayout(atViewportScale: viewport.scale) {
+            cursorLayer.frame = CGRect(origin: CGPoint(x: pointerPosition.x - layout.hotspot.x,
+                                                       y: pointerPosition.y - layout.hotspot.y),
+                                       size: layout.size)
         } else {
-            let size = Self.cursorSize
+            let size = Self.fallbackCursorSize
             cursorLayer.frame = CGRect(x: pointerPosition.x - size / 2, y: pointerPosition.y - size / 2,
                                        width: size, height: size)
         }

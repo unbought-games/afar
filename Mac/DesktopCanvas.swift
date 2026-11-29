@@ -104,11 +104,9 @@ final class DesktopView: NSView {
 
     private var desktopCursor: NSCursor {
         guard let cursor, !cursor.hidden else { return Self.transparentCursor }
-        guard let shape = cursor.image, let image else { return .arrow }
-        let scale = desktopRect.width / CGFloat(image.width)
-        let size = CGSize(width: CGFloat(shape.width) * scale, height: CGFloat(shape.height) * scale)
-        let hotspot = CGPoint(x: cursor.hotspot.x * scale, y: cursor.hotspot.y * scale)
-        return NSCursor(image: NSImage(cgImage: shape, size: size), hotSpot: hotspot)
+        guard let image,
+              let layout = cursor.bitmapLayout(atViewportScale: desktopRect.width / CGFloat(image.width)) else { return .arrow }
+        return NSCursor(image: NSImage(cgImage: layout.image, size: layout.size), hotSpot: layout.hotspot)
     }
 
     override func draw(_ dirtyRect: NSRect) {

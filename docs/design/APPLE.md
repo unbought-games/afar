@@ -84,14 +84,16 @@ visibility independently of video delivery. Bitmap cursors carry their own
 hotspots. For a missing cache ID the current shape stays visible, and for a
 built-in system ID the viewer uses its default pointer. macOS installs an
 AppKit cursor in the interactive framebuffer rectangle. The iOS and iPadOS
-view maps touch or mouse motion to a local layer and scales the image and its
-hotspot with the viewport. An embedded-cursor consumer can continue using
+view maps touch or mouse motion to a local layer. Both clients draw the host
+bitmap at twice the framebuffer scale and apply the same factor to its hotspot.
+An embedded-cursor consumer can continue using
 `AppleDisplay::start_video()`. A native Rust viewer can enable the separate
 cursor with `start_video_with_cursor(true)` and subscribe to `cursor_updates()`.
 
 A loopback peer sends a 32 × 32 magenta cursor with hotspot (3, 5) in a
-compound framebuffer update. On a 2× Mac window, the system cursor measured
-16 × 16 points with hotspot (1.5, 2.5). Resizing kept the host cursor active
+compound framebuffer update. With a 1600 × 1200 framebuffer fitted to an
+800 × 600 point Mac view, the AppKit cursor measures 32 × 32 points with
+hotspot (3, 5). Resizing kept the host cursor active
 and leaving the desktop restored the system pointer. iPhone 18 Pro and Duo
 simulators moved the magenta image across solid green video using touch.
 An iPad Pro simulator did the same using mouse drag events. On ARM64 Linux,

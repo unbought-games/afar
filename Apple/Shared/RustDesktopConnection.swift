@@ -13,7 +13,14 @@ struct DesktopFrame: Sendable {
 final class DesktopCursor {
     let hidden: Bool
     let image: CGImage?
-    let hotspot: CGPoint
+    private let hotspot: CGPoint
+
+    func bitmapLayout(atViewportScale viewportScale: CGFloat) -> (image: CGImage, size: CGSize, hotspot: CGPoint)? {
+        guard let image else { return nil }
+        let scale = 2 * viewportScale
+        return (image, CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale),
+                CGPoint(x: hotspot.x * scale, y: hotspot.y * scale))
+    }
 
     init(_ cursor: AfarCursor) {
         hidden = cursor.hidden
