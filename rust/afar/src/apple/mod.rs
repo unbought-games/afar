@@ -1,5 +1,7 @@
 //! Client for Apple's high performance screen sharing extension.
 mod auth;
+mod cursor;
+pub use cursor::{CursorImage, CursorShape};
 mod display;
 pub use display::Geometry;
 #[cfg(all(target_os = "linux", feature = "linux-ffmpeg"))]

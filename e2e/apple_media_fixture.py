@@ -18,6 +18,7 @@ import struct
 import subprocess
 import time
 import threading
+import zlib
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -144,10 +145,20 @@ class Fixture(socketserver.StreamRequestHandler):
 
             mode = requested(self.record())
             print(f"Display created {mode}", flush=True)
+            armed = False
+            encodings = ()
             while True:
                 offer = self.record()
+                if offer[0] == 9:
+                    armed = True
+                if offer[0] == 2:
+                    encodings = struct.unpack_from(f">{num(offer[2:4])}i", offer, 4)
                 if offer[0] == 0x1c:
                     break
+            if not armed:
+                assert self.record()[0] == 3 and self.record()[0] == 9
+            separate_cursor = 0x450 in encodings
+            assert bool(num(offer[6:10]) & 4) == separate_cursor
             audio_len = num(offer[10:12])
             key_offset = 128 + audio_len + 46
             session_key = offer[key_offset:key_offset + 46]
@@ -219,6 +230,18 @@ class Fixture(socketserver.StreamRequestHandler):
             def observe_input():
                 granted = mode
                 seq = 3
+                if separate_cursor:
+                    # A magenta cursor with a noncentral hotspot. Keep it out of
+                    # the video so the UI tests can identify the local image.
+                    size = 32
+                    raw = bytes([255, 0, 255, 0]) * (size * size) + bytes([255]) * (size * size)
+                    encoder = zlib.compressobj()
+                    data = encoder.compress(raw) + encoder.flush(zlib.Z_SYNC_FLUSH)
+                    rect = struct.pack(">4HIII", 3, 5, size, size, 0x450, 1003, len(data)) + data
+                    # Apple can batch a shape after another pseudo-rectangle.
+                    desktop_size = struct.pack(">4Hi", 0, 0, *granted[:2], -223)
+                    reply(bytes([0, 0, 0, 2]) + desktop_size + rect, seq)
+                    seq += 1
                 try:
                     while True:
                         event = self.record()
@@ -240,6 +263,7 @@ class Fixture(socketserver.StreamRequestHandler):
                             layout(granted, seq)
                             seq += 1
                         elif event[0] == 0x1c:
+                            assert bool(num(event[6:10]) & 4) == separate_cursor
                             offset = 128 + num(event[10:12]) + 46
                             if self.server.pause_on_click and clicked.is_set():
                                 continue  # Model a host that retains the previous media keys.

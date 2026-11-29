@@ -9,6 +9,33 @@ struct DesktopFrame: Sendable {
     let token: UInt64
 }
 
+/// A nil bitmap uses the platform's default pointer until the host supplies a shape.
+final class DesktopCursor {
+    let hidden: Bool
+    let image: CGImage?
+    private let hotspot: CGPoint
+
+    func bitmapLayout(atViewportScale viewportScale: CGFloat) -> (image: CGImage, size: CGSize, hotspot: CGPoint)? {
+        guard let image else { return nil }
+        let scale = 2 * viewportScale
+        return (image, CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale),
+                CGPoint(x: hotspot.x * scale, y: hotspot.y * scale))
+    }
+
+    init(_ cursor: AfarCursor) {
+        hidden = cursor.hidden
+        hotspot = CGPoint(x: Int(cursor.hotspot_x), y: Int(cursor.hotspot_y))
+        let width = Int(cursor.width), height = Int(cursor.height)
+        guard let pixels = cursor.pixels,
+              let provider = CGDataProvider(data: Data(bytes: pixels, count: width * height * 4) as CFData)
+        else { image = nil; return }
+        image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                        bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue)],
+                        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+}
+
 /// Serializes the Apple clients' access to one Rust worker and its frame queue.
 @MainActor
 final class RustDesktopConnection: Identifiable {
@@ -17,6 +44,7 @@ final class RustDesktopConnection: Identifiable {
         case failure(Int, AfarErrorReport)
         case login(peer: String, method: DesktopLoginMethod)
         case frame(DesktopFrame)
+        case cursor(DesktopCursor)
     }
 
     // Own the opaque pointer independently of the view and its polling task.
@@ -35,7 +63,7 @@ final class RustDesktopConnection: Identifiable {
     private let monitor = NWPathMonitor()
     private var lastPath: NWPath?
     init?(endpoint: Endpoint) {
-        guard let pointer = afar_desktop_connect(endpoint.host, endpoint.port) else { return nil }
+        guard let pointer = afar_desktop_connect_with_local_cursor(endpoint.host, endpoint.port) else { return nil }
         handle = Handle(pointer)
         monitor.pathUpdateHandler = { [weak self] path in
             Task { @MainActor in
@@ -134,6 +162,11 @@ final class RustDesktopConnection: Identifiable {
                 previous = status
             }
             guard handle != nil, status != AFAR_CLOSED else { return }
+            var cursor = AfarCursor()
+            if afar_desktop_take_cursor(pointer, &cursor) {
+                update(.cursor(DesktopCursor(cursor)))
+                afar_desktop_free_cursor(cursor)
+            }
             var decodeSliceFull = false
             if let decoder, [AFAR_WAITING_FRAME, AFAR_LIVE, AFAR_CHECKING, AFAR_VIDEO_PAUSED].contains(status) {
                 do {

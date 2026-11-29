@@ -34,6 +34,75 @@ steady-state interval. A separate ARM64 Linux run decoded the same host with
 libavcodec. The [High Performance instructions](../../README.md#apple-high-performance)
 describe the Docker networking setup and remaining device coverage.
 
+## How the High Performance cursor works
+
+The viewer can move the pointer as soon as its own input device moves. The host
+supplies the artwork, hotspot and visibility on the protected TCP connection.
+Clicks, drags and key events still go to the host, and their visible effects
+arrive in the HEVC video. This gives the pointer its own refresh cadence.
+Apple documents 30 or 60 fps video and dynamic resolution for a single virtual
+display. Afar already negotiates display geometry, assembles HEVC over SRTP and
+decodes off the UI thread. [Apple’s High Performance options](https://support.apple.com/en-ie/guide/mac-help/mchl1883115d/27/mac/27)
+and [Screen Sharing view settings](https://support.apple.com/en-sg/guide/mac-help/mh14066/mac).
+
+On macOS 26.6.2 (25G83), the installed ScreenSharing.framework contains
+`SSSessionView.localCursor`, `handleCursorImageUpdate:`, `HandleHiddenCursor`,
+`HandleVisibleCursor` and `InflateCursorImage`. Its cursor rectangle handler
+looks up cached images, inflates new ones and restores the alpha channel.
+The session creates a Core Graphics image with premultiplied BGRA pixels.
+The view also scales the hotspot and restores the local pointer on window exit.
+The same framework contains `GetHEVCDecoderMaxSupportedFrameRate` and
+separate diagnostics for one and two streams, evidence that Apple considers
+decoder throughput when choosing a video rate. A 60 Hz capability in an offer
+is only a ceiling. Afar's input queue already coalesces adjacent motion and
+preserves button edges, and its decoder presents the newest complete canvas in
+each batch. These observations and the following locked-Mini tests are the
+basis for Afar’s cursor implementation. The public RFB specification describes the same local-rendering
+principle for its standard cursor encoding. [RFC 6143, section 7.8.1](https://www.rfc-editor.org/rfc/rfc6143#section-7.8.1).
+
+The interactive clients advertise Apple encoding `0x450` and send media flags
+`00 00 00 05`. Bit zero advertises 60 Hz for the first stream and bit two asks
+the agent to exclude the cursor from capture. The M4 Mini (25D771280a) logged
+`send cursor with video 1` for the little-endian encoding of the same flags
+and `send cursor with video 0` for network byte order. The experiment resolves
+a disagreement between the reference document and its implementation on this host.
+Sending the media offer before requesting desktop updates also mattered. With
+the reverse order the Mini delivered valid video and no cursor shape during the
+observation. [Cursor encoding research](https://github.com/renegadelink/iShareScreen/blob/9ab40d3a3151524f954cff9d6239d891197c1705/docs/apple_vnc_rfc.md#83-cursorimage-0x450)
+and [reference negotiation notes](https://github.com/renegadelink/iShareScreen/blob/9ab40d3a3151524f954cff9d6239d891197c1705/src/isharescreen/proxy/protocol/negotiation.py).
+
+At the login screen Afar decoded a 28 × 40 cursor with its hotspot at (5, 5).
+Two 1280 × 720 sessions moved between (320, 180) and (960, 480). We decoded
+the video independently and compared a 48 × 56 grayscale patch at (310, 170)
+with its first frame. At a threshold of 45 levels on an 8-bit scale, up to 101
+pixels changed in the embedded-cursor run (216 frames). Zero crossed that
+threshold in the separate-cursor run (215 frames). This measures the cursor’s
+presence in the video. A physical input-to-photon measurement remains open.
+
+Rust keeps a bounded per-connection cache and publishes the latest shape and
+visibility independently of video delivery. Bitmap cursors carry their own
+hotspots. For a missing cache ID the current shape stays visible, and for a
+built-in system ID the viewer uses its default pointer. macOS installs an
+AppKit cursor in the interactive framebuffer rectangle. The iOS and iPadOS
+view maps touch or mouse motion to a local layer. Both clients draw the host
+bitmap at twice the framebuffer scale and apply the same factor to its hotspot.
+An embedded-cursor consumer can continue using
+`AppleDisplay::start_video()`. A native Rust viewer can enable the separate
+cursor with `start_video_with_cursor(true)` and subscribe to `cursor_updates()`.
+
+A loopback peer sends a 32 × 32 magenta cursor with hotspot (3, 5) in a
+compound framebuffer update. With a 1600 × 1200 framebuffer fitted to an
+800 × 600 point Mac view, the AppKit cursor measures 32 × 32 points with
+hotspot (3, 5). Resizing kept the host cursor active
+and leaving the desktop restored the system pointer. iPhone 18 Pro and Duo
+simulators moved the magenta image across solid green video using touch.
+An iPad Pro simulator did the same using mouse drag events. On ARM64 Linux,
+the headless viewer received the same shape and hotspot while FFmpeg decoded
+133 desktop frames from the connection. The iPhone 18 Pro simulator also
+presented the real Mini login window, resumed the session, sent two swipes
+and disconnected. The Mini logged cursor capture disabled and sent a cursor
+image on that connection.
+
 ## Adaptive iPhone and iPad display validation
 
 The window owns the login, Rust worker and latest image. A replacement screen

@@ -11,7 +11,7 @@ final class DesktopConnectionTests: XCTestCase {
         XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "vnc://127.0.0.1:\(port)")))
         let button = app.buttons["review-connect"]
         XCTAssertTrue(button.waitForExistence(timeout: 12))
-        button.tap()
+        button.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).tap()
         let user = app.textFields["Username"]
         XCTAssertTrue(user.waitForExistence(timeout: 12))
         try signIn(app, env: ["VNC_E2E_ARD_USERNAME": "afar", "VNC_E2E_ARD_PASSWORD": "fixture-only"])
@@ -28,11 +28,39 @@ final class DesktopConnectionTests: XCTestCase {
             let active = expectation(for: NSPredicate(format: "exists == true AND enabled == true"), evaluatedWith: keyboard)
             await fulfillment(of: [active], timeout: 20)
         }
+        // iOS can present its password prompt when the desktop returns to the foreground.
+        dismissFixturePasswordPrompt(in: app)
         try await waitForColor(0x22bb55, on: screen)
-        let proof = XCTAttachment(screenshot: screen.screenshot())
-        proof.name = "HEVC video decoded in Afar"
+        let before = try fixtureCursor(on: screen)
+        let dimensions = try XCTUnwrap(screen.value as? String).components(separatedBy: " × ")
+        let framebufferWidth = try XCTUnwrap(Double(dimensions[0]))
+        // The 32-pixel fixture covers 64 framebuffer pixels at the default zoom.
+        XCTAssertEqual(before.width, 64 / framebufferWidth, accuracy: 2.0 / 256)
+        let proof = XCTAttachment(screenshot: app.screenshot())
+        proof.name = "Remote desktop with host cursor"
         proof.lifetime = .keepAlways
         add(proof)
+        let start = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
+        let end = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            start.click(forDuration: 0.05, thenDragTo: end)
+        } else {
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        var after = try fixtureCursor(on: screen).minX
+        let deadline = ContinuousClock.now + .seconds(3)
+        while after <= before.minX + 0.08 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+            after = try fixtureCursor(on: screen).minX
+        }
+        XCTAssertGreaterThan(after, before.minX + 0.08, "The host cursor should follow local trackpad motion")
+        screen.pinch(withScale: 2, velocity: 1)
+        XCTAssertGreaterThan(try fixtureCursor(on: screen).width, before.width * 1.5,
+                             "The host cursor should enlarge with the desktop")
+        let zoomed = XCTAttachment(screenshot: app.screenshot())
+        zoomed.name = "Zoomed remote desktop with host cursor"
+        zoomed.lifetime = .keepAlways
+        add(zoomed)
     }
 
     func testAdaptiveDisplayContinuity() async throws {
@@ -226,7 +254,12 @@ final class DesktopConnectionTests: XCTestCase {
 
     private func returnToDesktop(_ app: XCUIApplication, backgroundSeconds: TimeInterval = 0) throws {
         XCUIDevice.shared.press(.home)
-        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8))
+        // On a multi-display simulator Home can go to the other display.
+        if app.state == .runningForeground && !app.wait(for: .runningBackground, timeout: 2)
+            && app.state == .runningForeground {
+            XCUIApplication(bundleIdentifier: "com.apple.Preferences").activate()
+        }
+        XCTAssertTrue(app.state == .runningBackgroundSuspended || app.wait(for: .runningBackground, timeout: 8))
         if backgroundSeconds > 0 { Thread.sleep(forTimeInterval: backgroundSeconds) }
         app.activate()
         let keyboard = app.buttons["Show Keyboard"]
@@ -498,6 +531,28 @@ final class DesktopConnectionTests: XCTestCase {
             password.typeText(try XCTUnwrap(env["VNC_E2E_ARD_PASSWORD"]))
         }
         app.buttons["Sign In"].tap()
+    }
+
+    // The fixture's cursor is magenta and its video is solid green after a click.
+    private func fixtureCursor(on screen: XCUIElement) throws -> (minX: CGFloat, width: CGFloat) {
+        let image = screen.screenshot().image
+        let width = 256, height = max(1, Int(256 * image.size.height / image.size.width))
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                          bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        // UIImage applies the device orientation. A landscape Duo screenshot
+        // can still have a portrait-ordered CGImage underneath.
+        UIGraphicsPushContext(ctx)
+        image.draw(in: CGRect(x: 0, y: 0, width: width, height: height))
+        UIGraphicsPopContext()
+        let pixels = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+        let matches = (0..<width * height).filter { i in
+            pixels[4 * i] > 200 && pixels[4 * i + 1] < 70 && pixels[4 * i + 2] > 200
+        }
+        let columns = matches.map { $0 % width }
+        let left = try XCTUnwrap(columns.min(), "Missing host cursor over the remote video")
+        let right = try XCTUnwrap(columns.max())
+        return (CGFloat(left) / CGFloat(width), CGFloat(right - left + 1) / CGFloat(width))
     }
 
     private func waitForColor(_ rgb: Int, on surface: XCUIElement, minimumMatches: Int = 15) async throws {

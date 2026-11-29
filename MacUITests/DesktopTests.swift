@@ -57,6 +57,22 @@ final class DesktopTests: XCTestCase {
         // Resize the virtual display on the existing session, then exercise input.
         let window = app.windows.firstMatch
         let initialSize = try XCTUnwrap(screen.value as? String)
+        screen.hover()
+        try await assertFixtureCursor(true)
+        let dimensions = initialSize.components(separatedBy: " × ").compactMap(Double.init)
+        XCTAssertEqual(dimensions.count, 2)
+        let scale = min(screen.frame.width / dimensions[0], screen.frame.height / dimensions[1])
+        let cursor = try XCTUnwrap(NSCursor.currentSystem)
+        XCTAssertEqual(cursor.image.size.width, 64 * scale, accuracy: 1)
+        XCTAssertEqual(cursor.image.size.height, 64 * scale, accuracy: 1)
+        XCTAssertEqual(cursor.hotSpot.x, 6 * scale, accuracy: 0.5)
+        XCTAssertEqual(cursor.hotSpot.y, 10 * scale, accuracy: 0.5)
+        let finder = XCUIApplication(bundleIdentifier: "com.apple.finder")
+        finder.activate()
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5))
+        try await assertFixtureCursor(false)
+        app.activate()
+        try await assertFixtureCursor(true)
         let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).withOffset(CGVector(dx: -2, dy: -2))
         corner.click(forDuration: 0.3, thenDragTo: corner.withOffset(window.frame.width < 750 ? CGVector(dx: 140, dy: 110) : CGVector(dx: -140, dy: -110)))
         let resized = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@ AND value != nil", initialSize), object: screen)
@@ -64,6 +80,10 @@ final class DesktopTests: XCTestCase {
         screen.click()
         // The HEVC color conversion and the display profile both affect the decoded green.
         try await waitForColor(0x22bb55, on: screen, tolerance: 40)
+        screen.hover()
+        try await assertFixtureCursor(true)
+        app.buttons["Disconnect"].hover()
+        try await assertFixtureCursor(false)
         let proof = XCTAttachment(screenshot: window.screenshot())
         proof.name = "Resized Mac desktop"
         proof.lifetime = .keepAlways
@@ -75,6 +95,28 @@ final class DesktopTests: XCTestCase {
         XCTAssertTrue(screen.waitForExistence(timeout: 18), "Matching host key and saved password should open the desktop")
         app.buttons["Disconnect"].click()
         try forget(address: "127.0.0.1:\(port)", in: app)
+    }
+
+    private func assertFixtureCursor(_ expected: Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        repeat {
+            if let data = NSCursor.currentSystem?.image.tiffRepresentation,
+               let bitmap = NSBitmapImageRep(data: data),
+               let center = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB) {
+                let magenta = center.redComponent > 0.8 && center.greenComponent < 0.4 && center.blueComponent > 0.8
+                if expected && magenta { return }
+                if !expected && !magenta {
+                    let visible = (0..<bitmap.pixelsHigh).contains { y in
+                        (0..<bitmap.pixelsWide).contains { x in
+                            (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0
+                        }
+                    }
+                    if visible { return }
+                }
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < deadline
+        XCTFail("Expected the system pointer to use the fixture cursor: \(expected)", file: file, line: line)
     }
 
     func testSavedComputerIdentityAndResume() async throws {
@@ -250,6 +292,8 @@ final class DesktopTests: XCTestCase {
         let edit = app.buttons["edit-" + address]
         XCTAssertTrue(edit.waitForExistence(timeout: 10))
         edit.click()
+        let editor = app.sheets.scrollViews.firstMatch
+        editor.scroll(byDeltaX: 0, deltaY: -240)
         app.buttons["Forget Computer"].click()
         app.buttons["Forget"].click()
     }

@@ -9,14 +9,16 @@ pub(super) async fn run(
     answer: oneshot::Receiver<LoginResponse>,
     shared: Arc<Shared>,
     mut stop: oneshot::Receiver<()>,
+    local_cursor: bool,
 ) -> io::Result<()> {
     let mut epoch = shared.epoch();
     let (mut media, mut requested) = tokio::select! {
         biased;
         _ = &mut stop => return Ok(()),
-        result = connect(peer, answer, &shared) => result?,
+        result = connect(peer, answer, &shared, local_cursor) => result?,
     };
 
+    *shared.cursor.lock().unwrap() = media.cursor_updates();
     let mut pressed = Pressed::default();
     let mut changes = shared.changed.subscribe();
     let mut last_media = None;
@@ -137,6 +139,7 @@ async fn connect(
     peer: ApplePeer,
     answer: oneshot::Receiver<LoginResponse>,
     shared: &Shared,
+    local_cursor: bool,
 ) -> io::Result<(crate::apple::VideoSession, Option<crate::apple::Geometry>)> {
     let pin = peer.fingerprint();
     *shared.host_key.lock().unwrap() = Some(pin);
@@ -158,7 +161,10 @@ async fn connect(
         Some(mode) => session.open_mode(mode, shared.control, true).await?,
         None => session.open_display(1280, 720, shared.control).await?,
     };
-    Ok((display.start_video().await?, preference))
+    Ok((
+        display.start_video_with_cursor(local_cursor).await?,
+        preference,
+    ))
 }
 #[derive(Default)]
 pub(super) struct Queue {

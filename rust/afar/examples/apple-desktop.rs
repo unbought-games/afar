@@ -71,7 +71,8 @@ async fn main() -> io::Result<()> {
         .open_display(1280, 720, check_input || move_pointer)
         .await?;
     eprintln!("Protected control active");
-    let mut media = display.start_video().await?;
+    let mut media = display.start_video_with_cursor(move_pointer).await?;
+    let mut cursor = media.cursor_updates();
     let mut stdout = io::stdout().lock();
     let mut nals = 0;
     #[cfg(all(target_os = "linux", feature = "linux-ffmpeg"))]
@@ -91,6 +92,18 @@ async fn main() -> io::Result<()> {
                 media.stats().authenticated_packets
             );
         })?;
+        if let Some(cursor) = &mut cursor
+            && cursor.has_changed().unwrap_or(false)
+        {
+            match &*cursor.borrow_and_update() {
+                afar::apple::CursorShape::Hidden => eprintln!("Host hid cursor"),
+                afar::apple::CursorShape::Arrow => eprintln!("Local arrow cursor"),
+                afar::apple::CursorShape::Image(image) => eprintln!(
+                    "Remote cursor {} × {}, hotspot {:?}",
+                    image.width, image.height, image.hotspot
+                ),
+            }
+        }
         if nals == 0 {
             until = tokio::time::Instant::now() + Duration::from_secs(6);
         }
