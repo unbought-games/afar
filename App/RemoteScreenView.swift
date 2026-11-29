@@ -46,6 +46,7 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate, U
     #endif
     private let cursorLayer = CALayer()
     private var displayedCursor: DesktopCursor?
+    private var pointerRegion = CGRect.null
     private lazy var pointerInteraction = UIPointerInteraction(delegate: self)
     private var zoom: CGFloat = 1
     private var displayLink: CADisplayLink?
@@ -122,7 +123,11 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate, U
     // MARK: Rendering
 
     var isRendering = false {
-        didSet { if oldValue != isRendering { updateDisplayLink() } }
+        didSet {
+            guard oldValue != isRendering else { return }
+            updateDisplayLink()
+            updateViewport()
+        }
     }
 
     override func didMoveToWindow() {
@@ -146,6 +151,7 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate, U
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        updateViewport()
         guard let window, toolbarHeight > 0, bounds.height > 0 else { return }
         // This canvas fills the app window from its actual top to the key bar.
         // UIKit can shorten its local bounds while a docked keyboard animates.
@@ -232,8 +238,12 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate, U
     private func updateCursor(in viewport: Viewport) {
         let pointerPosition = viewport.viewPoint(for: session.pointer)
         let cursor = session.cursor
-        if displayedCursor !== cursor {
+        let region = isRendering && cursor != nil ? viewport.contentFrame.intersection(bounds) : CGRect.null
+        if pointerRegion != region {
+            pointerRegion = region
             pointerInteraction.invalidate()
+        }
+        if displayedCursor !== cursor {
             displayedCursor = cursor
             cursorLayer.isHidden = cursor?.hidden == true
             cursorLayer.contents = cursor?.image
@@ -255,9 +265,8 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate, U
 
     func pointerInteraction(_ interaction: UIPointerInteraction, regionFor request: UIPointerRegionRequest,
                             defaultRegion: UIPointerRegion) -> UIPointerRegion? {
-        let rect = viewport.contentFrame.intersection(bounds)
-        guard session.cursor != nil, isRendering, rect.contains(request.location) else { return nil }
-        return UIPointerRegion(rect: rect, identifier: nil)
+        guard pointerRegion.contains(request.location) else { return nil }
+        return UIPointerRegion(rect: pointerRegion, identifier: nil)
     }
 
     func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
@@ -266,7 +275,11 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate, U
 
     private func movePointer(to point: CGPoint) {
         session.movePointer(to: point)
-        // A gesture can move the cursor and the zoomed camera between video frames.
+        updateViewport()
+    }
+
+    // Keep the desktop and cursor aligned between video frames.
+    private func updateViewport() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let viewport = viewport
@@ -359,6 +372,7 @@ final class RemoteScreenView: UIView, UIKeyInput, UIGestureRecognizerDelegate, U
     @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
         zoom = Viewport.clampedZoom(zoom * recognizer.scale)
         recognizer.scale = 1
+        updateViewport()
     }
 
     func gestureRecognizer(

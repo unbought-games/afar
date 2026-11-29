@@ -40,8 +40,8 @@ final class DesktopConnectionTests: XCTestCase {
         proof.name = "Remote desktop with host cursor"
         proof.lifetime = .keepAlways
         add(proof)
-        let start = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
-        let end = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5))
+        let start = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5))
+        let end = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5))
         if UIDevice.current.userInterfaceIdiom == .pad {
             start.click(forDuration: 0.05, thenDragTo: end)
         } else {
@@ -54,6 +54,13 @@ final class DesktopConnectionTests: XCTestCase {
             after = try fixtureCursor(on: screen).minX
         }
         XCTAssertGreaterThan(after, before.minX + 0.08, "The host cursor should follow local trackpad motion")
+        screen.pinch(withScale: 2, velocity: 1)
+        XCTAssertGreaterThan(try fixtureCursor(on: screen).width, before.width * 1.5,
+                             "The host cursor should enlarge with the desktop")
+        let zoomed = XCTAttachment(screenshot: app.screenshot())
+        zoomed.name = "Zoomed remote desktop with host cursor"
+        zoomed.lifetime = .keepAlways
+        add(zoomed)
     }
 
     func testAdaptiveDisplayContinuity() async throws {
