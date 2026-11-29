@@ -28,6 +28,8 @@ final class DesktopConnectionTests: XCTestCase {
             let active = expectation(for: NSPredicate(format: "exists == true AND enabled == true"), evaluatedWith: keyboard)
             await fulfillment(of: [active], timeout: 20)
         }
+        // iOS can present its password prompt when the desktop returns to the foreground.
+        dismissFixturePasswordPrompt(in: app)
         try await waitForColor(0x22bb55, on: screen)
         let before = try fixtureCursor(on: screen)
         let dimensions = try XCTUnwrap(screen.value as? String).components(separatedBy: " × ")
